@@ -7,9 +7,21 @@ This module implements the cognitive architecture reasoning loop, including:
 4. Asynchronous streaming of structured chunks (thoughts, reflections, responses).
 """
 
+from collections.abc import Generator, Iterator
 import json
-from typing import Any, Generator
+from typing import Any
+
 import requests
+
+_TAG_TRANSITIONS: dict[str, str] = {
+    "<thought>": "thought",
+    "</thought>": "response",
+    "<reflection>": "reflection",
+    "</reflection>": "response",
+    "<response>": "response",
+    "</response>": "response",
+}
+_SAFE_TAIL_LEN = max(len(tag) for tag in _TAG_TRANSITIONS) - 1
 
 
 def decompose_query(query: str, model: str = "llama3") -> list[str]:
@@ -64,73 +76,46 @@ def decompose_query(query: str, model: str = "llama3") -> list[str]:
     return sub_questions if sub_questions else [query]
 
 
-def parse_tokens(response_stream: Generator[str, None, None]) -> Generator[dict[str, str], None, None]:
+def parse_tokens(response_stream: Iterator[str]) -> Generator[dict[str, str], None, None]:
     """Parses a stream of text tokens and yields structured chunks based on XML tags.
 
+    Uses an earliest-tag scanning loop so output is invariant to arbitrary
+    chunk boundaries and never leaks XML tags when multiple tags arrive together.
+
     Args:
-        response_stream: A generator yielding text tokens as they stream from Ollama.
+        response_stream: An iterator yielding text tokens as they stream from Ollama.
 
     Yields:
         Dictionaries containing "type" (thought, reflection, or response) and
         "content" (token chunk).
     """
-    state = "response"  # Default fallback state
+    state = "response"
     buffer = ""
-    safe_buffer_len = 15  # Buffer size to prevent splitting a tag (e.g. "</reflection>")
 
     for token in response_stream:
         buffer += token
 
-        # Check for state transitions (tags)
-        if "<thought>" in buffer:
-            parts = buffer.split("<thought>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "thought"
-            buffer = parts[1]
-            
-        elif "<reflection>" in buffer:
-            parts = buffer.split("<reflection>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "reflection"
-            buffer = parts[1]
-            
-        elif "<response>" in buffer:
-            parts = buffer.split("<response>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"
-            buffer = parts[1]
-            
-        elif "</thought>" in buffer:
-            parts = buffer.split("</thought>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"  # Fallback to response after thought
-            buffer = parts[1]
-            
-        elif "</reflection>" in buffer:
-            parts = buffer.split("</reflection>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"  # Fallback to response after reflection
-            buffer = parts[1]
-            
-        elif "</response>" in buffer:
-            parts = buffer.split("</response>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"
-            buffer = parts[1]
-            
-        else:
-            # Yield safe prefix of buffer to keep stream fluid
-            if len(buffer) > safe_buffer_len:
-                yield {"type": state, "content": buffer[:-safe_buffer_len]}
-                buffer = buffer[-safe_buffer_len:]
+        while True:
+            earliest_idx = -1
+            earliest_tag = ""
+            for tag in _TAG_TRANSITIONS:
+                idx = buffer.find(tag)
+                if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
+                    earliest_idx = idx
+                    earliest_tag = tag
 
-    # Yield whatever is left in the buffer at the end
+            if earliest_idx == -1:
+                break
+
+            if earliest_idx > 0:
+                yield {"type": state, "content": buffer[:earliest_idx]}
+            state = _TAG_TRANSITIONS[earliest_tag]
+            buffer = buffer[earliest_idx + len(earliest_tag) :]
+
+        if len(buffer) > _SAFE_TAIL_LEN:
+            yield {"type": state, "content": buffer[:-_SAFE_TAIL_LEN]}
+            buffer = buffer[-_SAFE_TAIL_LEN:]
+
     if buffer:
         yield {"type": state, "content": buffer}
 

@@ -6,7 +6,7 @@ import pytest
 import requests
 
 from mest.llm.classifier import classify_scenario
-from mest.llm.orchestrator import generate_analysis_stream, decompose_query
+from mest.llm.orchestrator import decompose_query, generate_analysis_stream, parse_tokens
 
 
 def test_classify_scenario_stagflation() -> None:
@@ -206,3 +206,37 @@ def test_decompose_query_no_numbered_list() -> None:
         # Should fallback to the original prompt
         assert len(questions) == 1
         assert "Some very long prompt" in questions[0]
+
+
+def test_parse_tokens_chunk_invariance() -> None:
+    """Verifies parse_tokens produces identical clean blocks across any chunk boundary."""
+    full_payload = (
+        "<thought>Step 1: check bridge.</thought>"
+        "<reflection>Verified arithmetic.</reflection>"
+        "<response>Strategy is viable.</response>"
+    )
+    for chunk_size in (1, 2, 3, 5, 7, 13, 14, 16, 32, len(full_payload)):
+        chunks = [
+            full_payload[i : i + chunk_size]
+            for i in range(0, len(full_payload), chunk_size)
+        ]
+        parsed = list(parse_tokens(iter(chunks)))
+        thought = "".join(c["content"] for c in parsed if c["type"] == "thought")
+        reflection = "".join(c["content"] for c in parsed if c["type"] == "reflection")
+        response = "".join(c["content"] for c in parsed if c["type"] == "response")
+
+        assert thought == "Step 1: check bridge.", f"failed at chunk_size={chunk_size}"
+        assert reflection == "Verified arithmetic.", f"failed at chunk_size={chunk_size}"
+        assert response == "Strategy is viable.", f"failed at chunk_size={chunk_size}"
+
+
+def test_parse_tokens_empty_tags_and_closing_opening_boundary() -> None:
+    """Verifies closing+opening tag pairs and empty blocks never leak literal XML tags."""
+    stream = ["<thought>hello", "</thought><reflection>check", "</reflection><response>ok</response>"]
+    parsed = list(parse_tokens(iter(stream)))
+    assert "".join(c["content"] for c in parsed if c["type"] == "thought") == "hello"
+    assert "".join(c["content"] for c in parsed if c["type"] == "reflection") == "check"
+    assert "".join(c["content"] for c in parsed if c["type"] == "response") == "ok"
+
+    empty_stream = ["<thought></thought><reflection></reflection><response></response>"]
+    assert list(parse_tokens(iter(empty_stream))) == []

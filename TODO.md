@@ -34,7 +34,7 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 5.4**: Implement real-return inflation/CPI deflation (`inflation_annual` and `cpi_index`), configurable `equity_weight` (default 0.60), and `compute_historical_regime_stats()`.
 - [x] **Task 5.5**: Remove `returns.tolist()` memory churn in `simulator.py`, fix `mypy --strict` return-type casts, and add `< 2s` performance SLA test.
 - [x] **Task 5.6**: Validate finite/non-negative inputs in `classifier.py` and clean up `RET505`.
-- [ ] **Task 5.7**: Rewrite `parse_tokens` in `orchestrator.py` for earliest-tag looping and EOF tag draining with chunk-invariance tests.
+- [x] **Task 5.7**: Rewrite `parse_tokens` in `orchestrator.py` for earliest-tag looping and EOF tag draining with chunk-invariance tests.
 - [ ] **Task 5.8**: Fix `orchestrator.py` HTTP context manager (`with`), mid-stream error handling, `loguru` logging, `decompose_query` parser, and multi-turn `chat_history` forwarding.
 - [ ] **Task 5.9**: Remediate `dashboard.py` (privacy font removal, CWD-independent CSV path, cached `get_ollama_models`, Polars unpivot, `width="stretch"`, full macro payload + `equity_weight` slider, chat memory + sub-question rendering, strict typing) and add `tests/test_ui.py` (`AppTest`).
 - [ ] **Task 5.10**: Harden `scripts/download_historical_data.py` (`https://`, remove unused `E` & `os`, safe `float_to_date_str`, `loguru`) and add `tests/test_scripts.py`.
