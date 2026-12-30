@@ -77,6 +77,45 @@ def decompose_query(query: str, model: str = "llama3") -> list[str]:
     return sub_questions if sub_questions else [query]
 
 
+class _XmlStreamParser:
+    """Incremental, chunk-invariant XML tag parser for <thought>/<reflection>/<response>."""
+
+    def __init__(self) -> None:
+        self._state = "response"
+        self._buffer = ""
+
+    def feed(self, token: str) -> Generator[dict[str, str], None, None]:
+        """Feeds one token chunk and yields any safely parsed typed chunks."""
+        self._buffer += token
+
+        while True:
+            earliest_idx = -1
+            earliest_tag = ""
+            for tag in _TAG_TRANSITIONS:
+                idx = self._buffer.find(tag)
+                if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
+                    earliest_idx = idx
+                    earliest_tag = tag
+
+            if earliest_idx == -1:
+                break
+
+            if earliest_idx > 0:
+                yield {"type": self._state, "content": self._buffer[:earliest_idx]}
+            self._state = _TAG_TRANSITIONS[earliest_tag]
+            self._buffer = self._buffer[earliest_idx + len(earliest_tag) :]
+
+        if len(self._buffer) > _SAFE_TAIL_LEN:
+            yield {"type": self._state, "content": self._buffer[:-_SAFE_TAIL_LEN]}
+            self._buffer = self._buffer[-_SAFE_TAIL_LEN:]
+
+    def flush(self) -> Generator[dict[str, str], None, None]:
+        """Flushes any remaining buffered text at end-of-stream."""
+        if self._buffer:
+            yield {"type": self._state, "content": self._buffer}
+            self._buffer = ""
+
+
 def parse_tokens(response_stream: Iterator[str]) -> Generator[dict[str, str], None, None]:
     """Parses a stream of text tokens and yields structured chunks based on XML tags.
 
@@ -90,35 +129,10 @@ def parse_tokens(response_stream: Iterator[str]) -> Generator[dict[str, str], No
         Dictionaries containing "type" (thought, reflection, or response) and
         "content" (token chunk).
     """
-    state = "response"
-    buffer = ""
-
+    parser = _XmlStreamParser()
     for token in response_stream:
-        buffer += token
-
-        while True:
-            earliest_idx = -1
-            earliest_tag = ""
-            for tag in _TAG_TRANSITIONS:
-                idx = buffer.find(tag)
-                if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
-                    earliest_idx = idx
-                    earliest_tag = tag
-
-            if earliest_idx == -1:
-                break
-
-            if earliest_idx > 0:
-                yield {"type": state, "content": buffer[:earliest_idx]}
-            state = _TAG_TRANSITIONS[earliest_tag]
-            buffer = buffer[earliest_idx + len(earliest_tag) :]
-
-        if len(buffer) > _SAFE_TAIL_LEN:
-            yield {"type": state, "content": buffer[:-_SAFE_TAIL_LEN]}
-            buffer = buffer[-_SAFE_TAIL_LEN:]
-
-    if buffer:
-        yield {"type": state, "content": buffer}
+        yield from parser.feed(token)
+    yield from parser.flush()
 
 
 def _format_chat_history(chat_history: list[dict[str, str]] | None) -> str:
@@ -134,6 +148,22 @@ def _format_chat_history(chat_history: list[dict[str, str]] | None) -> str:
     if not lines:
         return ""
     return "Conversation History:\n" + "\n".join(lines) + "\n\n"
+
+
+def _iter_ollama_chunks(
+    response: requests.Response,
+) -> Generator[dict[str, Any], None, None]:
+    """Decodes NDJSON lines from an Ollama streaming response, logging malformed lines."""
+    for line in response.iter_lines():
+        if not line:
+            continue
+        try:
+            chunk = json.loads(line.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as parse_err:
+            logger.warning("Skipping malformed Ollama stream chunk: {}", parse_err)
+            continue
+        if isinstance(chunk, dict):
+            yield chunk
 
 
 def stream_cot_sr(
@@ -183,40 +213,32 @@ def stream_cot_sr(
         "stream": True,
     }
 
-    stream_interrupted: list[str] = []
-
+    parser = _XmlStreamParser()
     try:
         with requests.post(
             f"{OLLAMA_BASE_URL}/api/generate", json=payload, stream=True, timeout=180
         ) as response:
             response.raise_for_status()
-
-            def raw_token_generator() -> Generator[str, None, None]:
-                try:
-                    for line in response.iter_lines():
-                        if not line:
-                            continue
-                        try:
-                            chunk = json.loads(line.decode("utf-8"))
-                        except (json.JSONDecodeError, UnicodeDecodeError) as parse_err:
-                            logger.warning("Skipping malformed Ollama stream chunk: {}", parse_err)
-                            continue
-                        yield str(chunk.get("response", ""))
-                except requests.RequestException as stream_err:
-                    logger.error("Ollama stream interrupted mid-response: {}", stream_err)
-                    stream_interrupted.append(str(stream_err))
-
-            yield from parse_tokens(raw_token_generator())
+            try:
+                for chunk in _iter_ollama_chunks(response):
+                    native_thinking = chunk.get("thinking", "")
+                    if native_thinking:
+                        yield {"type": "thought", "content": str(native_thinking)}
+                    resp_token = chunk.get("response", "")
+                    if resp_token:
+                        yield from parser.feed(str(resp_token))
+            except requests.RequestException as stream_err:
+                logger.error("Ollama stream interrupted mid-response: {}", stream_err)
+                yield from parser.flush()
+                yield {
+                    "type": "response",
+                    "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_err}]",
+                }
+                return
+            yield from parser.flush()
     except requests.RequestException as err:
         logger.error("Failed to connect to local Ollama instance: {}", err)
         yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {err}"}
-        return
-
-    if stream_interrupted:
-        yield {
-            "type": "response",
-            "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_interrupted[0]}]",
-        }
 
 
 def generate_analysis_stream(

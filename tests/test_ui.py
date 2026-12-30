@@ -178,3 +178,42 @@ def test_dashboard_chat_input_is_top_level_and_baseline_persists() -> None:
         at.chat_input[0].set_value("Why does it fail?").run()
         assert "baseline_analysis" in at.session_state
         assert len(at.session_state["messages"]) == 2
+
+
+def test_dashboard_chat_receives_baseline_context_and_never_blank() -> None:
+    """Verifies follow-up chat receives baseline analysis context and handles thought-only output."""
+    captured_histories: list[list[dict[str, str]] | None] = []
+    call_count = 0
+
+    def fake_stream(
+        prompt: str,
+        stats: dict[str, Any],
+        model: str = "llama3",
+        chat_history: list[dict[str, str]] | None = None,
+    ) -> Generator[dict[str, str], None, None]:
+        nonlocal call_count
+        call_count += 1
+        captured_histories.append(list(chat_history) if chat_history is not None else None)
+        if call_count == 1:
+            yield {"type": "response", "content": "Baseline says bridge risk is high."}
+        else:
+            # Simulate a thinking model that only emitted thought tokens
+            yield {"type": "thought", "content": "Thought-only reasoning output."}
+
+    with (
+        patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])),
+        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
+    ):
+        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
+        at.run()
+        at.button[0].click().run()
+        at.chat_input[0].set_value("How can I reduce that bridge risk?").run()
+
+    assert len(at.exception) == 0
+    assert len(captured_histories) == 2
+    chat_hist = captured_histories[1]
+    assert chat_hist is not None
+    assert any("Baseline says bridge risk is high." in m["content"] for m in chat_hist)
+    assistant_msgs = [m for m in at.session_state["messages"] if m["role"] == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert assistant_msgs[0]["content"].strip() != ""

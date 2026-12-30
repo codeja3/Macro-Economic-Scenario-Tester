@@ -172,8 +172,8 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
    - LLM reviews its `<thought>` block for economic fallacies, contradictions, or arithmetic errors, outputting corrections in a `<reflection>` block.
 4. **Chunk-Invariant Streaming XML Parser & Resource Safety**:
    - `parse_tokens` must loop over the buffer selecting the **earliest-occurring** tag (`<thought>`, `</thought>`, `<reflection>`, `</reflection>`, `<response>`, `</response>`) and drain all remaining tags at EOF so output is invariant to arbitrary chunk boundaries and raw tags never leak.
-   - `stream_cot_sr` must wrap `requests.post(..., stream=True)` in a `with` context manager, handle mid-stream `requests.RequestException` gracefully by yielding a response error message, and log malformed JSON lines via `loguru`.
-   - `generate_analysis_stream` accepts optional `chat_history: list[dict[str, str]] | None = None` so conversational follow-ups include prior RAM-only chat turns.
+   - `stream_cot_sr` must wrap `requests.post(..., stream=True)` in a `with` context manager, handle mid-stream `requests.RequestException` gracefully by yielding a response error message, log malformed JSON lines via `loguru`, and stream Ollama's native `"thinking"` JSON field (used by reasoning models like `gemma4` / `inkling-2-mini`) directly into `"thought"` chunks alongside XML-parsed `"response"` tokens.
+   - `generate_analysis_stream` accepts optional `chat_history: list[dict[str, str]] | None = None` so conversational follow-ups include prior RAM-only chat turns (including any saved baseline analysis).
 
 ---
 

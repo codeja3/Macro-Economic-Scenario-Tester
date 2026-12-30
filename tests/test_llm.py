@@ -314,3 +314,26 @@ def test_generate_analysis_stream_forwards_chat_history() -> None:
     sent_prompt = mock_post.call_args.kwargs["json"]["prompt"]
     assert "Is a 5-year bridge safe?" in sent_prompt
     assert "It has an 85% success rate." in sent_prompt
+
+
+def test_stream_cot_sr_streams_ollama_native_thinking_field() -> None:
+    """Verifies Ollama's native 'thinking' JSON field streams as 'thought' chunks."""
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.iter_lines.return_value = [
+        json.dumps({"thinking": "Native step 1. ", "response": "", "done": False}).encode("utf-8"),
+        json.dumps({"thinking": "Native step 2.", "response": "", "done": False}).encode("utf-8"),
+        json.dumps({"thinking": "", "response": "<reflection>Checked.</reflection>", "done": False}).encode("utf-8"),
+        json.dumps({"thinking": "", "response": "<response>Final answer.</response>", "done": True}).encode("utf-8"),
+    ]
+
+    with patch("requests.post", return_value=mock_resp):
+        chunks = list(generate_analysis_stream("Explain risk", {"success_probability": 0.72}))
+
+    thought = "".join(c["content"] for c in chunks if c["type"] == "thought")
+    reflection = "".join(c["content"] for c in chunks if c["type"] == "reflection")
+    response = "".join(c["content"] for c in chunks if c["type"] == "response")
+
+    assert thought == "Native step 1. Native step 2."
+    assert reflection == "Checked."
+    assert response == "Final answer."

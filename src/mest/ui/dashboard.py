@@ -55,10 +55,12 @@ def _render_analysis_stream(
     thought_placeholder = thought_expander.empty()
     reflection_placeholder = reflection_expander.empty()
     response_placeholder = response_container.empty()
+    response_placeholder.markdown(f"⏳ *Waiting for `{model}`...*")
 
     thought_text = ""
     reflection_text = ""
     response_text = ""
+    reasoning_notice_shown = False
 
     for chunk in generate_analysis_stream(
         prompt, stats_payload, model=model, chat_history=chat_history
@@ -68,6 +70,11 @@ def _render_analysis_stream(
         if chunk_type == "thought":
             thought_text += content
             thought_placeholder.markdown(thought_text)
+            if not response_text and not reasoning_notice_shown:
+                response_placeholder.markdown(
+                    f"💭 *`{model}` is reasoning — expand **Chain of Thought** above to watch live...*"
+                )
+                reasoning_notice_shown = True
         elif chunk_type == "reflection":
             reflection_text += content
             reflection_placeholder.markdown(reflection_text)
@@ -84,6 +91,14 @@ def _render_analysis_stream(
             if reflection_text:
                 reflection_text += f"\n\n---\n**Sub-Question:** {content}\n\n"
                 reflection_placeholder.markdown(reflection_text)
+
+    if not response_text.strip():
+        response_text = (
+            reflection_text.strip()
+            or thought_text.strip()
+            or f"No response text received from `{model}`. Check that the model supports chat generation."
+        )
+        response_placeholder.markdown(response_text)
 
     return response_text, thought_text, reflection_text
 
@@ -604,7 +619,11 @@ with chat_frame:
 
 # Top-level chat_input stays pinned at the bottom of the viewport
 if chat_prompt := st.chat_input("Ask a question about this scenario..."):
-    prior_history = list(st.session_state.messages)
+    prior_history: list[dict[str, str]] = []
+    baseline_saved = st.session_state.get("baseline_analysis")
+    if isinstance(baseline_saved, dict) and baseline_saved.get("content"):
+        prior_history.append({"role": "assistant", "content": str(baseline_saved["content"])})
+    prior_history.extend(st.session_state.messages)
 
     with chat_frame:
         with st.chat_message("user"):
