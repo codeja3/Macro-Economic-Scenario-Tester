@@ -39,19 +39,20 @@ This will compile the packages, start the server, and automatically launch the d
 The sidebar contains all parameters to configure your portfolio planning and simulation settings. Hovering over the small **"?"** icon next to any slider displays a description of the parameter.
 
 ### 🎯 Decumulation Plan
-* **Starting Principal:** The total size of your investment portfolio at the moment retirement starts (e.g. $1,000,000).
-* **Bridge Duration (Months):** The duration of your early retirement "bridge" phase. This is typically a period where you withdraw more money before other income streams (like pensions, Social Security, or annuities) kick in.
-* **Bridge Monthly Withdrawal ($):** The nominal monthly dollar amount you withdraw during the bridge period.
-* **Post-Bridge Monthly Withdrawal ($):** The nominal monthly dollar amount you withdraw after the bridge period has ended.
+* **Starting Principal:** The total size of your investment portfolio at the moment retirement starts (e.g. $1,000,000). All balances and withdrawals are modeled in **today's real purchasing-power dollars**.
+* **Simulation Duration (Months):** The total length of the retirement test. Ranges from 5 years (60 months) to 30 years (360 months).
+* **Bridge Duration (Months):** The duration of your early retirement "bridge" phase (bounded by the simulation duration). This is typically a period where you withdraw more money before other income streams (like pensions, Social Security, or annuities) kick in.
+* **Bridge Monthly Withdrawal ($):** The real monthly dollar amount (today's purchasing power) you withdraw during the bridge period.
+* **Post-Bridge Monthly Withdrawal ($):** The real monthly dollar amount (today's purchasing power) you withdraw after the bridge period has ended.
 
 ### 📊 Macroeconomic Parameters
 * **Simulation Mode:**
-  * **Monte Carlo Stochastic:** Generates random future returns based on a lognormal stock distribution.
-  * **Historical Bootstrap:** Randomly samples months with replacement from actual U.S. stock (S&P 500 total return), CPI inflation, and bond yield data dating back to **1871**.
-* **Expected Annual Portfolio Return (%):** *(Stochastic only)* The long-term average annual growth rate of your portfolio.
+  * **Monte Carlo Stochastic:** Generates random future returns from an unbiased arithmetic-mean lognormal distribution, deflated monthly by expected inflation into real returns.
+  * **Historical Bootstrap:** Randomly samples paired months with replacement from actual U.S. stock (S&P 500 total return), 10-Year Treasury yields, and CPI inflation dating back to **1871**, deflated by historical CPI into real returns.
+* **Expected Annual Portfolio Return (%):** *(Stochastic only)* The expected arithmetic nominal annual return of your portfolio.
 * **Expected Annual Portfolio Volatility (%):** *(Stochastic only)* The annual fluctuation (risk) of returns. Higher volatility represents greater **Sequence of Returns Risk (SORR)**—the risk that market drops occur early in retirement, permanently depleting your principal.
-* **Expected Annual Inflation (%):** *(Stochastic only)* The long-term average annual rate at which prices rise.
-* **Simulation Duration (Months):** The total length of the retirement test. Ranges from 5 years (60 months) to 30 years (360 months).
+* **Expected Annual Inflation (%):** *(Stochastic only)* The annual inflation rate used to deflate nominal returns into real purchasing power.
+* **Equity Allocation (% S&P 500):** *(Historical Bootstrap only)* Percentage allocated to S&P 500 equities (default **60%**, with the remaining **40%** allocated to 10-Year U.S. Treasury yields). Empirical annualized return, volatility, and inflation for the chosen mix are passed automatically to the regime classifier and AI Scenario Analyst.
 
 ### 🛠️ Advanced Settings
 * **Number of Paths:** The number of simulated lifetimes. Default is `10,000`. Higher numbers provide more stable probability outputs.
@@ -61,7 +62,7 @@ The sidebar contains all parameters to configure your portfolio planning and sim
 
 ## 4. Analyzing the Outputs
 
-As soon as you adjust any sidebar parameter, the high-performance Polars engine updates the results in under **0.1 seconds**.
+As soon as you adjust any sidebar parameter, the high-performance Polars engine updates the results in under **0.2 seconds**.
 
 ### 🏁 Stress Test Metrics
 At the top of the screen, five metrics summarize your portfolio's performance:
