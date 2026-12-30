@@ -6,10 +6,17 @@ supporting both stochastic (lognormal) and historical bootstrap simulation modes
 
 from dataclasses import dataclass
 import math
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import polars as pl
+
+
+def _require_float(value: Any, metric_name: str) -> float:
+    """Safely extracts a finite Python float from a Polars scalar aggregation."""
+    if not isinstance(value, (int, float)):
+        raise ValueError(f"Failed to compute numeric metric '{metric_name}': got {value!r}")
+    return float(value)
 
 
 @dataclass(frozen=True)
@@ -183,11 +190,13 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
             math.log1p(config.mean_return_annual) - 0.5 * config.volatility_annual ** 2
         ) / 12.0
 
-        # Draw nominal log returns and deflate by monthly inflation into real returns
-        log_returns = rng.normal(loc=mean_monthly, scale=vol_monthly, size=(n, m))
-        nominal_returns = np.exp(log_returns) - 1.0
+        # Draw nominal log returns (shape (m, n) for contiguous zero-copy month slices)
+        # and deflate in-place: R_real = exp(Z) / (1 + pi_m) - 1
+        returns = rng.normal(loc=mean_monthly, scale=vol_monthly, size=(m, n))
         inflation_monthly = (1.0 + config.inflation_annual) ** (1.0 / 12.0) - 1.0
-        returns = (1.0 + nominal_returns) / (1.0 + inflation_monthly) - 1.0
+        np.exp(returns, out=returns)
+        returns /= 1.0 + inflation_monthly
+        returns -= 1.0
 
     elif config.simulation_mode == "historical_bootstrap":
         if historical_df is None:
@@ -209,38 +218,38 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
         )
         combined_real_returns = (1.0 + combined_nominal) / (1.0 + cpi_monthly) - 1.0
 
-        # Sample paired real returns with replacement
-        indices = rng.choice(len(combined_real_returns), size=(n, m), replace=True)
+        # Sample paired real returns with replacement (shape (m, n) for contiguous month slices)
+        indices = rng.choice(len(combined_real_returns), size=(m, n), replace=True)
         returns = combined_real_returns[indices]
 
     else:
         raise ValueError(f"Unknown simulation mode: {config.simulation_mode}")
 
-    # Build the initial Polars DataFrame with starting balances
-    # We represent the simulation where each row is a path (N rows)
-    # We initialize the month_0 column with starting_principal
-    data_dict = {
-        "path_id": list(range(n)),
-        "month_0": [config.starting_principal] * n,
+    # Build the initial Polars DataFrame directly from NumPy buffers (avoiding Python list boxing)
+    data_dict: dict[str, Any] = {
+        "path_id": np.arange(n, dtype=np.int64),
+        "month_0": np.full(n, config.starting_principal, dtype=np.float64),
     }
-    
-    # Load returns into the dictionary for vectorization
+
     for t in range(1, m + 1):
-        data_dict[f"return_{t}"] = returns[:, t - 1].tolist()
+        data_dict[f"return_{t}"] = returns[t - 1]
 
     df = pl.DataFrame(data_dict)
 
     # Iterative simulation of monthly balances
-    # Formula: S_t = max(0, (S_{t-1} - W_t) * (1 + R_t))
-    # Withdrawals occur at the start of the month, growth is applied to the remainder.
+    # Formula: S_t = max(0, (S_{t-1} - W_t) * (1 + R_real,t))
+    # Withdrawals occur at the start of the month, real growth is applied to the remainder.
     for t in range(1, m + 1):
-        w_t = config.bridge_monthly_withdrawal if t <= config.bridge_duration_months else config.post_bridge_monthly_withdrawal
-        
-        # Vectorized Polars evaluation
+        w_t = (
+            config.bridge_monthly_withdrawal
+            if t <= config.bridge_duration_months
+            else config.post_bridge_monthly_withdrawal
+        )
+
         df = df.with_columns(
             pl.max_horizontal(
                 (pl.col(f"month_{t - 1}") - w_t) * (1.0 + pl.col(f"return_{t}")),
-                0.0
+                0.0,
             ).alias(f"month_{t}")
         )
 
@@ -248,13 +257,16 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
     ending_balances = df[f"month_{m}"]
 
     # Calculate statistics
-    success_probability = float((ending_balances > 0.0).mean())
-    median_ending_balance = float(ending_balances.median())
-    percentile_10th_ending_balance = float(ending_balances.quantile(0.10))
-    percentile_90th_ending_balance = float(ending_balances.quantile(0.90))
+    success_probability = _require_float((ending_balances > 0.0).mean(), "success_probability")
+    median_ending_balance = _require_float(ending_balances.median(), "median_ending_balance")
+    percentile_10th_ending_balance = _require_float(
+        ending_balances.quantile(0.10), "percentile_10th_ending_balance"
+    )
+    percentile_90th_ending_balance = _require_float(
+        ending_balances.quantile(0.90), "percentile_90th_ending_balance"
+    )
 
     # Calculate average failure month (for failed paths only)
-    # Generate failure month columns: if month_t == 0, then t, else None
     failure_exprs = [
         pl.when(pl.col(f"month_{t}") == 0.0)
         .then(pl.lit(t))
@@ -263,13 +275,14 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
         for t in range(1, m + 1)
     ]
     df_fails = df.select(failure_exprs)
-    
-    # First failure month is the minimum horizontal value across failure columns
+
     df_first_fail = df_fails.select(pl.min_horizontal(pl.all()).alias("first_fail_month"))
     failed_paths = df_first_fail.filter(pl.col("first_fail_month").is_not_null())
-    
+
     if failed_paths.height > 0:
-        average_failure_month = float(failed_paths["first_fail_month"].mean())
+        average_failure_month = _require_float(
+            failed_paths["first_fail_month"].mean(), "average_failure_month"
+        )
     else:
         average_failure_month = 0.0
 

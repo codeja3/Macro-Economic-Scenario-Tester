@@ -654,3 +654,35 @@ def test_compute_historical_regime_stats() -> None:
     assert ann_ret > 0.0
     assert ann_vol > 0.0
     assert ann_inf == pytest.approx((1.002 ** 12) - 1.0, rel=1e-6)
+
+
+def test_simulation_performance_and_memory_budget() -> None:
+    """Verifies 10k x 360 simulation meets < 2s SLA without Python list heap churn."""
+    import time
+    import tracemalloc
+
+    cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=360,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.15,
+        inflation_annual=0.03,
+        num_paths=10_000,
+        seed=42,
+    )
+    t0 = time.perf_counter()
+    res = run_simulation(cfg)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0
+    assert 0.0 <= res.success_probability <= 1.0
+
+    tracemalloc.start()
+    run_simulation(cfg)
+    _, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    # Passing NumPy arrays directly to Polars avoids boxing 3.6M Python floats (~167 MB).
+    assert peak_bytes < 40 * 1024 * 1024
