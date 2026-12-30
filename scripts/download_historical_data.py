@@ -6,29 +6,49 @@ extracts and calculates the S&P 500 total return (monthly), CPI monthly change
 """
 
 import io
-import os
 from pathlib import Path
+
+from loguru import logger
 import pandas as pd
 import requests
+
+
+def float_to_date_str(val: float) -> str:
+    """Converts a Shiller YYYY.MM float (e.g. 1928.01 or 1928.1) to 'YYYY-MM-01'.
+
+    Args:
+        val: Shiller date encoded as a float where two decimal digits denote the month.
+
+    Returns:
+        ISO date string formatted as 'YYYY-MM-01'.
+
+    Raises:
+        ValueError: If the encoded month is outside 1..12.
+    """
+    val_str = f"{val:.2f}"
+    year_str, month_str = val_str.split(".")
+    month_int = int(month_str)
+    if month_int < 1 or month_int > 12:
+        raise ValueError(f"Invalid Shiller date month in {val!r}: got month {month_int:02d}")
+    return f"{year_str}-{month_int:02d}-01"
 
 
 def download_and_parse_shiller_data(url: str) -> pd.DataFrame:
     """Downloads Robert Shiller's Excel spreadsheet and reads it into a DataFrame.
 
     Args:
-        url: The HTTP URL of the Shiller Excel dataset.
+        url: The HTTPS URL of the Shiller Excel dataset.
 
     Returns:
         A pandas DataFrame containing the raw data sheet.
     """
-    print(f"Downloading Shiller data from {url}...")
+    logger.info("Downloading Shiller data from {}...", url)
     response = requests.get(url, timeout=30)
     response.raise_for_status()
 
-    print("Parsing Excel workbook sheet 'Data'...")
+    logger.info("Parsing Excel workbook sheet 'Data'...")
     # Skip the first 7 rows as they contain title information and metadata notes.
-    df = pd.read_excel(io.BytesIO(response.content), sheet_name="Data", skiprows=7)
-    return df
+    return pd.read_excel(io.BytesIO(response.content), sheet_name="Data", skiprows=7)
 
 
 def process_historical_data(df: pd.DataFrame) -> pd.DataFrame:
@@ -41,67 +61,53 @@ def process_historical_data(df: pd.DataFrame) -> pd.DataFrame:
         A cleaned DataFrame containing date, sp500_tr_return, cpi_index,
         and treasury_10yr_yield.
     """
-    # Drop rows where 'Date' is NaN and coerce to numeric
-    df = df.dropna(subset=["Date"])
-    df["Date"] = pd.to_numeric(df["Date"], errors="coerce")
-    df = df.dropna(subset=["Date"])
+    working = df.copy()
+    working = working.dropna(subset=["Date"])
+    working["Date"] = pd.to_numeric(working["Date"], errors="coerce")
+    working = working.dropna(subset=["Date"])
 
-    # Ensure required columns are numeric
-    cols_to_coerce = ["P", "D", "E", "CPI", "Rate GS10"]
+    # Coerce only the required columns (do not depend on unused Earnings 'E')
+    cols_to_coerce = ["P", "D", "CPI", "Rate GS10"]
     for col in cols_to_coerce:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        working[col] = pd.to_numeric(working[col], errors="coerce")
 
-    # Drop rows that ended up with NaNs in our required variables after coercion
-    df = df.dropna(subset=cols_to_coerce)
+    working = working.dropna(subset=cols_to_coerce)
+    working = working.sort_values("Date").reset_index(drop=True)
 
-    # Sort sequentially by Date
-    df = df.sort_values("Date").reset_index(drop=True)
+    working["date"] = working["Date"].apply(float_to_date_str)
 
-    # Parse date float (e.g. 1928.01) to 'YYYY-MM-DD'
-    def float_to_date_str(val: float) -> str:
-        val_str = f"{val:.2f}"
-        year, month = val_str.split(".")
-        return f"{year}-{month}-01"
+    # Calculate S&P 500 Total Return (monthly rate): R_t = (P_t + D_t/12) / P_{t-1} - 1
+    working["sp500_tr_return"] = (
+        (working["P"] + working["D"] / 12.0) / working["P"].shift(1) - 1.0
+    )
 
-    df["date"] = df["Date"].apply(float_to_date_str)
+    # Calculate CPI monthly inflation change: (CPI_t - CPI_{t-1}) / CPI_{t-1}
+    working["cpi_index"] = (working["CPI"] - working["CPI"].shift(1)) / working["CPI"].shift(1)
 
-    # Calculate S&P 500 Total Return (monthly rate):
-    # R_t = (P_t + D_t/12) / P_{t-1} - 1
-    df["sp500_tr_return"] = (df["P"] + df["D"] / 12.0) / df["P"].shift(1) - 1.0
+    # Convert 10-Yr Treasury yield from percentage to decimal fraction
+    working["treasury_10yr_yield"] = working["Rate GS10"] / 100.0
 
-    # Calculate CPI monthly inflation change:
-    # cpi_change_t = (CPI_t - CPI_{t-1}) / CPI_{t-1}
-    df["cpi_index"] = (df["CPI"] - df["CPI"].shift(1)) / df["CPI"].shift(1)
-
-    # Convert 10-Yr Treasury yield from percentage rate to decimal fraction (e.g. 3.5% -> 0.035)
-    df["treasury_10yr_yield"] = df["Rate GS10"] / 100.0
-
-    # Drop the first row as it has NaN returns from shift(1)
-    df_clean = df.dropna(subset=["sp500_tr_return", "cpi_index"])
-
+    df_clean = working.dropna(subset=["sp500_tr_return", "cpi_index"])
     return df_clean[["date", "sp500_tr_return", "cpi_index", "treasury_10yr_yield"]]
 
 
 def main() -> None:
     """Main execution function for the script."""
-    shiller_url = "http://www.econ.yale.edu/~shiller/data/ie_data.xls"
-    output_path = Path("data") / "historical_regimes.csv"
-
-    # Create target directory if it does not exist
+    shiller_url = "https://www.econ.yale.edu/~shiller/data/ie_data.xls"
+    output_path = Path(__file__).resolve().parents[1] / "data" / "historical_regimes.csv"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         raw_df = download_and_parse_shiller_data(shiller_url)
         clean_df = process_historical_data(raw_df)
 
-        print(f"Processed {len(clean_df)} monthly economic records.")
-        print(f"Date range: {clean_df['date'].min()} to {clean_df['date'].max()}")
+        logger.info("Processed {} monthly economic records.", len(clean_df))
+        logger.info("Date range: {} to {}", clean_df["date"].min(), clean_df["date"].max())
 
         clean_df.to_csv(output_path, index=False)
-        print(f"Successfully saved clean dataset to {output_path}")
-
-    except Exception as e:
-        print(f"Error executing historical data generation: {e}")
+        logger.info("Successfully saved clean dataset to {}", output_path)
+    except Exception:
+        logger.exception("Error executing historical data generation")
         raise
 
 
