@@ -44,7 +44,7 @@ def test_classify_scenario_mixed_custom() -> None:
 
 def test_classify_scenario_order_priority() -> None:
     """Verifies that scenario rules are evaluated in correct order.
-    
+
     1. return < 0.04 and inflation > 0.04 (Stagflation)
     2. return > 0.10 and inflation < 0.02 (Disinflationary Growth)
     3. volatility > 0.20 (High Volatility Stress)
@@ -80,7 +80,7 @@ def test_generate_analysis_stream_short_query() -> None:
         " Intermediate text ", "<reflection>", "No issues.", "</reflection>",
         " Extra text ", "<response>", "Strategy is safe.", "</response>"
     ]
-    
+
     mock_resp = MagicMock()
     # iter_lines returns a list of byte strings
     lines = [json.dumps({"response": c, "done": False}).encode("utf-8") for c in mock_chunks]
@@ -89,21 +89,21 @@ def test_generate_analysis_stream_short_query() -> None:
     lines.append(json.dumps({"response": "", "done": True}).encode("utf-8"))
     mock_resp.iter_lines.return_value = lines
     mock_resp.__enter__.return_value = mock_resp
-    
+
     stats = {"success_probability": 0.95}
-    
+
     with patch("requests.post", return_value=mock_resp) as mock_post:
         generator = generate_analysis_stream(prompt="Is 8% withdrawal safe?", stats=stats)
         results = list(generator)
-        
+
         # Verify it called requests.post once
         mock_post.assert_called_once()
-        
+
         # Verify the chunks are parsed into structured items
         thought_content = "".join([r["content"] for r in results if r["type"] == "thought"])
         reflection_content = "".join([r["content"] for r in results if r["type"] == "reflection"])
         response_content = "".join([r["content"] for r in results if r["type"] == "response"])
-        
+
         assert "Analyzing parameters" in thought_content
         assert "No issues" in reflection_content
         # Response should contain the prefix text, intermediate text, extra text, and the response block
@@ -117,7 +117,7 @@ def test_generate_analysis_stream_long_query() -> None:
     """Verifies that a long query (> 50 tokens) is first decomposed into sub-questions."""
     # A query with > 50 words
     long_query = " ".join(["word"] * 55) + "?"
-    
+
     # Side effect: first call returns decomposition, next two return stream
     def post_side_effect(url: str, **kwargs: object) -> MagicMock:
         payload = kwargs.get("json", {})
@@ -140,14 +140,14 @@ def test_generate_analysis_stream_long_query() -> None:
         return r
 
     stats = {"success_probability": 0.8}
-    
+
     with patch("requests.post", side_effect=post_side_effect) as mock_post:
         generator = generate_analysis_stream(prompt=long_query, stats=stats)
         results = list(generator)
-        
+
         # Verify it called requests.post multiple times (1 for decomp, 2 for sub-questions)
         assert mock_post.call_count == 3
-        
+
         # Verify that sub-question markers and streamed responses were yielded
         sub_questions = [r["content"] for r in results if r["type"] == "sub_question"]
         assert len(sub_questions) == 2
@@ -165,17 +165,17 @@ def test_generate_analysis_stream_fallback() -> None:
     lines.append(json.dumps({"response": "", "done": True}).encode("utf-8"))
     mock_resp.iter_lines.return_value = lines
     mock_resp.__enter__.return_value = mock_resp
-    
+
     stats = {"success_probability": 0.9}
-    
+
     with patch("requests.post", return_value=mock_resp):
         generator = generate_analysis_stream(prompt="Simple question", stats=stats)
         results = list(generator)
-        
+
         # All output should be of type 'response'
         response_content = "".join([r["content"] for r in results if r["type"] == "response"])
         assert response_content == "Direct answer without tags."
-        
+
         # No thoughts or reflections
         assert not any(r["type"] == "thought" for r in results)
         assert not any(r["type"] == "reflection" for r in results)
@@ -187,7 +187,7 @@ def test_generate_analysis_stream_connection_error() -> None:
     with patch("requests.post", side_effect=requests.exceptions.ConnectionError("Connection refused")):
         generator = generate_analysis_stream(prompt="Is my plan OK?", stats=stats)
         results = list(generator)
-        
+
         # Verify we got a response chunk with the error message
         response_content = "".join([r["content"] for r in results if r["type"] == "response"])
         assert "Failed to connect" in response_content
@@ -207,7 +207,7 @@ def test_decompose_query_no_numbered_list() -> None:
     """Verifies that if decomposition returns plain text instead of a list, it falls back."""
     mock_resp = MagicMock()
     mock_resp.json.return_value = {"response": "Just some plain text paragraph describing questions."}
-    
+
     with patch("requests.post", return_value=mock_resp):
         questions = decompose_query("Some very long prompt that exceeds fifty words " * 10)
         # Should fallback to the original prompt

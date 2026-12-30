@@ -15,7 +15,7 @@ import polars as pl
 def _require_float(value: Any, metric_name: str) -> float:
     """Safely extracts a finite Python float from a Polars scalar aggregation."""
     if not isinstance(value, (int, float)):
-        raise ValueError(f"Failed to compute numeric metric '{metric_name}': got {value!r}")
+        raise TypeError(f"Failed to compute numeric metric '{metric_name}': got {value!r}")
     return float(value)
 
 
@@ -36,8 +36,8 @@ class SimulationConfig:
     num_paths: int = 10000
     equity_weight: float = 0.60
 
-    def __post_init__(self) -> None:
-        """Validates configuration invariants immediately on construction."""
+    def _validate_finiteness(self) -> None:
+        """Ensures all floating-point parameters are finite numbers."""
         float_fields = {
             "starting_principal": self.starting_principal,
             "bridge_monthly_withdrawal": self.bridge_monthly_withdrawal,
@@ -51,6 +51,20 @@ class SimulationConfig:
             if not math.isfinite(val):
                 raise ValueError(f"Parameter '{name}' must be finite, got {val}.")
 
+    def _validate_macro_bounds(self) -> None:
+        """Validates economic rate and weight constraints."""
+        if self.volatility_annual < 0.0:
+            raise ValueError("Annual volatility must be non-negative.")
+        if self.mean_return_annual <= -1.0:
+            raise ValueError("Mean annual return must be > -1.0.")
+        if self.inflation_annual <= -1.0:
+            raise ValueError("Annual inflation must be > -1.0.")
+        if self.equity_weight < 0.0 or self.equity_weight > 1.0:
+            raise ValueError("Equity weight must be between 0.0 and 1.0.")
+
+    def __post_init__(self) -> None:
+        """Validates configuration invariants immediately on construction."""
+        self._validate_finiteness()
         if self.simulation_duration_months < 60 or self.simulation_duration_months > 360:
             raise ValueError("Simulation duration must be between 60 and 360 months.")
         if self.simulation_mode not in ("stochastic", "historical_bootstrap"):
@@ -68,14 +82,7 @@ class SimulationConfig:
             )
         if self.num_paths < 1:
             raise ValueError("Number of paths must be at least 1.")
-        if self.volatility_annual < 0.0:
-            raise ValueError("Annual volatility must be non-negative.")
-        if self.mean_return_annual <= -1.0:
-            raise ValueError("Mean annual return must be > -1.0.")
-        if self.inflation_annual <= -1.0:
-            raise ValueError("Annual inflation must be > -1.0.")
-        if self.equity_weight < 0.0 or self.equity_weight > 1.0:
-            raise ValueError("Equity weight must be between 0.0 and 1.0.")
+        self._validate_macro_bounds()
 
 
 @dataclass(frozen=True)

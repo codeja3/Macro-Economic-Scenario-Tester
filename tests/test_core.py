@@ -1,11 +1,20 @@
 """Unit tests for the core data engine of MEST."""
 
+import math
 from pathlib import Path
-import pytest
+import socket
+import time
+import tracemalloc
+
 import polars as pl
+import pytest
 
 from mest.core.data_loader import DataLoaderError, load_historical_data
-from mest.core.simulator import SimulationConfig, run_simulation
+from mest.core.simulator import (
+    SimulationConfig,
+    compute_historical_regime_stats,
+    run_simulation,
+)
 
 
 def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
@@ -15,7 +24,7 @@ def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
 
     # Check it is a Polars DataFrame
     assert isinstance(df, pl.DataFrame)
-    
+
     # Check shape
     assert df.height == 3
     assert df.width == 4
@@ -265,7 +274,7 @@ def test_simulation_determinism() -> None:
     )
     results1 = run_simulation(config1)
     results2 = run_simulation(config2)
-    
+
     assert results1.success_probability == results2.success_probability
     assert results1.median_ending_balance == results2.median_ending_balance
     assert results1.percentile_10th_ending_balance == results2.percentile_10th_ending_balance
@@ -282,7 +291,7 @@ def test_simulation_historical_bootstrap() -> None:
         "cpi_index": [0.002, 0.003, 0.001],
         "treasury_10yr_yield": [0.05, 0.05, 0.05]
     })
-    
+
     config = SimulationConfig(
         starting_principal=100000.0,
         bridge_duration_months=3,
@@ -296,11 +305,11 @@ def test_simulation_historical_bootstrap() -> None:
         num_paths=100,
         seed=42
     )
-    
+
     results = run_simulation(config, historical_df=mock_hist)
     assert 0.0 <= results.success_probability <= 1.0
     assert len(results.monthly_paths) > 0
-    
+
     # If historical_df is missing in bootstrap mode, it should raise ValueError
     with pytest.raises(ValueError) as exc_info:
         run_simulation(config, historical_df=None)
@@ -357,18 +366,18 @@ def test_simulation_invalid_mode() -> None:
 
 def test_simulation_config_fail_fast_validation() -> None:
     """Verifies SimulationConfig rejects negative, out-of-range, and non-finite inputs."""
-    base = dict(
-        starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
-        simulation_duration_months=120,
-        simulation_mode="stochastic",
-        mean_return_annual=0.07,
-        volatility_annual=0.15,
-        inflation_annual=0.03,
-        num_paths=100,
-    )
+    base: dict[str, object] = {
+        "starting_principal": 100000.0,
+        "bridge_duration_months": 12,
+        "bridge_monthly_withdrawal": 1000.0,
+        "post_bridge_monthly_withdrawal": 500.0,
+        "simulation_duration_months": 120,
+        "simulation_mode": "stochastic",
+        "mean_return_annual": 0.07,
+        "volatility_annual": 0.15,
+        "inflation_annual": 0.03,
+        "num_paths": 100,
+    }
     invalid_overrides: list[dict[str, object]] = [
         {"starting_principal": -1.0},
         {"bridge_monthly_withdrawal": -10.0},
@@ -451,7 +460,7 @@ def test_simulation_bootstrap_rejects_empty_and_corrupt_df() -> None:
             "treasury_10yr_yield": [-1.05],
         }
     )
-    with pytest.raises(ValueError, match="-1.0"):
+    with pytest.raises(ValueError, match=r"-1\.0"):
         run_simulation(cfg, historical_df=oob_df)
 
 
@@ -500,8 +509,6 @@ def test_simulation_stochastic_unbiased_arithmetic_mean() -> None:
 
     # With 15% volatility, theoretical lognormal median after 5 years is:
     # S_0 * exp(5 * (ln(1 + 0.15) - 0.5 * 0.15^2))
-    import math
-
     cfg_vol = SimulationConfig(
         starting_principal=100_000.0,
         bridge_duration_months=12,
@@ -640,8 +647,6 @@ def test_simulation_bootstrap_cpi_deflation_and_equity_weight() -> None:
 
 def test_compute_historical_regime_stats() -> None:
     """Verifies empirical annualized return, volatility, and inflation calculation."""
-    from mest.core.simulator import compute_historical_regime_stats
-
     hist = pl.DataFrame(
         {
             "date": ["2000-01-01", "2000-02-01", "2000-03-01", "2000-04-01"],
@@ -658,9 +663,6 @@ def test_compute_historical_regime_stats() -> None:
 
 def test_simulation_performance_and_memory_budget() -> None:
     """Verifies 10k x 360 simulation meets < 2s SLA without Python list heap churn."""
-    import time
-    import tracemalloc
-
     cfg = SimulationConfig(
         starting_principal=1_000_000.0,
         bridge_duration_months=60,
@@ -690,7 +692,5 @@ def test_simulation_performance_and_memory_budget() -> None:
 
 def test_offline_dns_resolution_is_blocked() -> None:
     """Verifies the offline test fixture blocks both sockets and DNS lookups."""
-    import socket
-
     with pytest.raises(RuntimeError, match="blocked"):
         socket.getaddrinfo("example.com", 80)

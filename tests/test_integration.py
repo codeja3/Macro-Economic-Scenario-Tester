@@ -96,7 +96,7 @@ def test_integration_full_analyst_pipeline() -> None:
             stats=mock_stats
         )
         chunks = list(generator)
-        
+
         # Verify call parameters
         mock_post.assert_called_once()
         call_json = mock_post.call_args[1]["json"]
