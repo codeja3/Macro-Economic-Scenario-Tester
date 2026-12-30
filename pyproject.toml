@@ -1,22 +1,53 @@
 [project]
 name = "mest"
 version = "0.1.0"
-description = "Add your description here"
+description = "Macro-Economic Scenario Tester (MEST) for phased retirement decumulation stress-testing."
 readme = "README.md"
 authors = [
     { name = "codeja3", email = "ja3@gmx.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "altair>=5.5.0",
     "loguru>=0.7.3",
-    "pandas>=3.0.3",
+    "numpy>=2.0.0",
     "polars>=1.41.2",
-    "pytest>=9.1.0",
     "requests>=2.34.2",
     "streamlit>=1.58.0",
+]
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.120.0",
+    "mypy>=1.15.0",
+    "pandas>=3.0.3",
+    "pandas-stubs>=2.2.0",
+    "pytest>=9.1.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.9.0",
+    "types-requests>=2.32.0",
     "xlrd>=2.0.2",
 ]
 
 [build-system]
 requires = ["uv_build>=0.11.21,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "C4", "UP", "SIM", "PERF", "S", "PL", "RUF", "TRY", "BLE", "RET", "C90"]
+ignore = ["E501", "PLR2004", "TRY003", "PLR0912", "PLR0915"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+
+[tool.deptry]
+extend_exclude = ["scripts"]
