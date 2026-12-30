@@ -16,13 +16,13 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
 - **Decisions & Justifications:**
   - **Spec-Driven & Test-Driven Development (SDD/TDD):** Adopted CLI-based TDD and SDD workflows to guarantee code robustness and keep the codebase decoupled (Polars separate from Streamlit).
   - **Verification & Testing Isolation:** Prohibited live network/API calls in test runs; Ollama local LLM integrations must be mocked to ensure quick and deterministic test runs.
-  - **Memory Log Restructuring:** Reorganized [MEMORY.md](file:///Users/yiannis/Projects/myFinances/mest/MEMORY.md) into development phases to remain concise and readable for both LLMs and humans, storing only critical context for reconstruction.
+  - **Memory Log Restructuring:** Reorganized [MEMORY.md](MEMORY.md) into development phases to remain concise and readable for both LLMs and humans, storing only critical context for reconstruction.
   - **Simulation Engine Math Spec:** Selected start-of-month withdrawals as a conservative decumulation model, and defined two simulation modes: stochastic (lognormal) and historical bootstrap (sampling).
   - **Local CSV for Privacy:** Decided to store historical S&P 500, CPI, and Treasury returns in a local CSV file to eliminate external network calls.
   - **Cognitive Loop Specification:** Standardized the Ollama reasoning engine to use a Decomposed query parse step for inputs > 50 tokens, followed by Chain of Thought and Self-Reflection stages.
   - **Caching Mechanism**: Structured Streamlit's cache around a hashed `SimulationConfig` to meet the < 2 seconds latency constraint.
-  - **Spec & Task Drafting:** Completed drafting [SPEC.md](file:///Users/yiannis/Projects/myFinances/mest/SPEC.md) and [TODO.md](file:///Users/yiannis/Projects/myFinances/mest/TODO.md), locking in system contracts and a 4-phase execution checklist to begin test-driven development.
-  - **Git Branching Strategy:** Adopted a feature-branch workflow where each task in [TODO.md](file:///Users/yiannis/Projects/myFinances/mest/TODO.md) is executed on a dedicated task branch, then committed and merged back to `master` to preserve a clean history.
+  - **Spec & Task Drafting:** Completed drafting [SPEC.md](SPEC.md) and [TODO.md](TODO.md), locking in system contracts and a 4-phase execution checklist to begin test-driven development.
+  - **Git Branching Strategy:** Adopted a feature-branch workflow where each task in [TODO.md](TODO.md) is executed on a dedicated task branch, then committed and merged back to `master` to preserve a clean history.
 
 ### Phase 2: Orchestration Layer & LLM Integration (TDD)
 - **Decisions & Justifications:**
@@ -40,3 +40,10 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
 - **Decisions & Justifications:**
   - **Offline Socket connecting blocks:** Added an `autouse=True` fixture patching python's `socket.socket` constructor to raise a `RuntimeError` on connection attempts. This proves that the test suite runs fully offline and all API calls are fully mocked.
   - **Port 8501 Dashboard check:** Started the Streamlit dashboard on port 8501 via `uv run` in the background and parsed stdout/stderr logs to verify error-free startup, stopping the process after verification.
+
+### Phase 5: Audit Remediation & Hardening
+- **Decisions & Justifications:**
+  - **Real-Return Deflation for Inflation & CPI:** Selected real-return deflation ($R_{\text{real}, t} = (1 + R_{\text{nom}, t}) / (1 + \pi_t) - 1$) across both stochastic (`inflation_annual`) and historical bootstrap (`cpi_index`) modes so withdrawals and ending balances are consistently expressed in today's purchasing-power dollars.
+  - **Unbiased Arithmetic Lognormal Drift:** Corrected monthly log-mean from $(\mu - \frac{1}{2}\sigma^2)/12$ to $(\ln(1 + \mu) - \frac{1}{2}\sigma^2)/12$ so expected annual compound return matches the arithmetic nominal mean input.
+  - **Configurable Historical Bootstrap Allocation:** Exposed `equity_weight` (default `0.60`, range `0.0–1.0`) in `SimulationConfig` and the UI, and derived empirical historical return/volatility/inflation stats for accurate regime classification and LLM context.
+  - **Strict TDD & Atomic Commits:** Executed Phase 5 on `phase-5-bugfixes` with one atomic RED→GREEN→Refactor commit per bug fix, keeping `AUDIT_REPORT.md` untracked.

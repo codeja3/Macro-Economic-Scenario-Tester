@@ -26,3 +26,16 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 4.1**: Execute integration tests and perform manual UI verification.
 - [x] **Task 4.2**: Verify that Ollama calls are fully blocked/mocked in tests.
 - [x] **Task 4.3**: Perform final documentation updates in [MEMORY.md].
+
+## Phase 5: Audit Remediation & Hardening (SDD/TDD)
+- [ ] **Task 5.1**: Harden `data_loader.py` against nulls, NaN/Inf, bad/unsorted/duplicate dates, `<= -1.0` bounds, empty CSVs, Int64 columns, and preserve exception chaining (`B904`).
+- [ ] **Task 5.2**: Add fail-fast input validation to `SimulationConfig` and `run_simulation` (reject invalid bounds, negative values, NaN/Inf, empty/corrupt bootstrap frames).
+- [ ] **Task 5.3**: Fix stochastic lognormal monthly drift formula (`log1p(mu)`) so empirical annual mean matches `mean_return_annual`.
+- [ ] **Task 5.4**: Implement real-return inflation/CPI deflation (`inflation_annual` and `cpi_index`), configurable `equity_weight` (default 0.60), and `compute_historical_regime_stats()`.
+- [ ] **Task 5.5**: Remove `returns.tolist()` memory churn in `simulator.py`, fix `mypy --strict` return-type casts, and add `< 2s` performance SLA test.
+- [ ] **Task 5.6**: Validate finite/non-negative inputs in `classifier.py` and clean up `RET505`.
+- [ ] **Task 5.7**: Rewrite `parse_tokens` in `orchestrator.py` for earliest-tag looping and EOF tag draining with chunk-invariance tests.
+- [ ] **Task 5.8**: Fix `orchestrator.py` HTTP context manager (`with`), mid-stream error handling, `loguru` logging, `decompose_query` parser, and multi-turn `chat_history` forwarding.
+- [ ] **Task 5.9**: Remediate `dashboard.py` (privacy font removal, CWD-independent CSV path, cached `get_ollama_models`, Polars unpivot, `width="stretch"`, full macro payload + `equity_weight` slider, chat memory + sub-question rendering, strict typing) and add `tests/test_ui.py` (`AppTest`).
+- [ ] **Task 5.10**: Harden `scripts/download_historical_data.py` (`https://`, remove unused `E` & `os`, safe `float_to_date_str`, `loguru`) and add `tests/test_scripts.py`.
+- [ ] **Task 5.11**: Fix `tests/conftest.py` (DNS block + strict typing) and `test_llm.py`/`test_core.py`, clean up `pyproject.toml` deps/dev-group/tool configs, upgrade `uv.lock` (`pip-audit`), and fix dead links/docs in `README.md`, `MANUAL.md`, `MEMORY.md`.

@@ -1,6 +1,6 @@
 # INSTRUCTIONS.md: MEST Engineering & AI Standards
 
-This document defines the immutable rules of engagement for developing SpendSight. It governs both the architectural design of the software and the collaborative workflow between the developer and the AI assistant. 
+This document defines the immutable rules of engagement for developing MEST. It governs both the architectural design of the software and the collaborative workflow between the developer and the AI assistant. 
 
 ## 1. Development Workflow & AI Collaboration
 * **CLI-Exclusive Execution:** All development, testing, and execution must occur directly via the Command Line Interface (CLI). Workflows tailored for Graphical IDEs (like Jupyter Notebooks or VS Code integrated runners) are strictly prohibited.
