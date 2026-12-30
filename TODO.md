@@ -30,7 +30,7 @@ This document lists the step-by-step implementation tasks mapped to the developm
 ## Phase 5: Audit Remediation & Hardening (SDD/TDD)
 - [x] **Task 5.1**: Harden `data_loader.py` against nulls, NaN/Inf, bad/unsorted/duplicate dates, `<= -1.0` bounds, empty CSVs, Int64 columns, and preserve exception chaining (`B904`).
 - [x] **Task 5.2**: Add fail-fast input validation to `SimulationConfig` and `run_simulation` (reject invalid bounds, negative values, NaN/Inf, empty/corrupt bootstrap frames).
-- [ ] **Task 5.3**: Fix stochastic lognormal monthly drift formula (`log1p(mu)`) so empirical annual mean matches `mean_return_annual`.
+- [x] **Task 5.3**: Fix stochastic lognormal monthly drift formula (`log1p(mu)`) so empirical annual mean matches `mean_return_annual`.
 - [ ] **Task 5.4**: Implement real-return inflation/CPI deflation (`inflation_annual` and `cpi_index`), configurable `equity_weight` (default 0.60), and `compute_historical_regime_stats()`.
 - [ ] **Task 5.5**: Remove `returns.tolist()` memory churn in `simulator.py`, fix `mypy --strict` return-type casts, and add `< 2s` performance SLA test.
 - [ ] **Task 5.6**: Validate finite/non-negative inputs in `classifier.py` and clean up `RET505`.

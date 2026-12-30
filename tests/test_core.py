@@ -475,3 +475,46 @@ def test_simulation_bootstrap_missing_cols() -> None:
     with pytest.raises(ValueError) as exc_info:
         run_simulation(config, historical_df=mock_bad_cols)
     assert "missing required columns" in str(exc_info.value).lower()
+
+
+def test_simulation_stochastic_unbiased_arithmetic_mean() -> None:
+    """Verifies stochastic lognormal drift produces exact arithmetic mean return."""
+    # Zero volatility & zero inflation over 60 months (5 years) at 10% annual return
+    # must compound to exactly principal * (1.10 ** 5) = 161,051.00 (not exp(0.5) = 164,872.13).
+    cfg_zero_vol = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.10,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+        seed=42,
+    )
+    res_zero_vol = run_simulation(cfg_zero_vol)
+    expected_5yr = 100_000.0 * (1.10 ** 5)
+    assert res_zero_vol.median_ending_balance == pytest.approx(expected_5yr, rel=1e-9)
+
+    # With 15% volatility, theoretical lognormal median after 5 years is:
+    # S_0 * exp(5 * (ln(1 + 0.15) - 0.5 * 0.15^2))
+    import math
+
+    cfg_vol = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.15,
+        volatility_annual=0.15,
+        inflation_annual=0.0,
+        num_paths=20_000,
+        seed=42,
+    )
+    res_vol = run_simulation(cfg_vol)
+    expected_median = 100_000.0 * math.exp(5.0 * (math.log1p(0.15) - 0.5 * (0.15 ** 2)))
+    assert res_vol.median_ending_balance == pytest.approx(expected_median, rel=0.015)

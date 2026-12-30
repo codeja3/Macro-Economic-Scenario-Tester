@@ -105,12 +105,13 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
     rng = np.random.default_rng(config.seed)
 
     if config.simulation_mode == "stochastic":
-        # Monthly return generation under lognormal assumptions
-        # monthly log std dev
+        # Monthly return generation under lognormal assumptions matching arithmetic annual mean:
+        # E[prod_{t=1..12}(1 + R_t)] = 1 + mean_return_annual
         vol_monthly = config.volatility_annual / (12.0 ** 0.5)
-        # monthly log mean
-        mean_monthly = (config.mean_return_annual - 0.5 * config.volatility_annual ** 2) / 12.0
-        
+        mean_monthly = (
+            math.log1p(config.mean_return_annual) - 0.5 * config.volatility_annual ** 2
+        ) / 12.0
+
         # Draw log returns from normal distribution
         log_returns = rng.normal(loc=mean_monthly, scale=vol_monthly, size=(n, m))
         returns = np.exp(log_returns) - 1.0
