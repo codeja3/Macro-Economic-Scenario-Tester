@@ -57,6 +57,18 @@ def test_classify_scenario_order_priority() -> None:
     assert classify_scenario(mean_return=-0.01, volatility=0.15, inflation=0.05) == "Stagflation"
 
 
+def test_classify_scenario_rejects_invalid_inputs() -> None:
+    """Verifies classifier fails fast on NaN, Inf, or negative volatility."""
+    for args in [
+        (float("nan"), 0.12, 0.03),
+        (0.07, float("inf"), 0.03),
+        (0.07, 0.12, float("-inf")),
+        (0.07, -0.01, 0.03),
+    ]:
+        with pytest.raises(ValueError):
+            classify_scenario(*args)
+
+
 def test_generate_analysis_stream_short_query() -> None:
     """Verifies that a short query (< 50 tokens) goes straight to CoT/SR generation."""
     # We mock requests.post to return a stream of chunks containing thought, reflection, and response.
