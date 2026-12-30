@@ -19,10 +19,10 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - **Monte Carlo Stochastic:** Generates paths using unbiased arithmetic-mean lognormal return distributions deflated by expected annual inflation into today's real dollars.
    - **Historical Bootstrap:** Randomly samples paired monthly S&P 500 total returns, 10-Year Treasury yields (configurable equity/bond allocation, default 60/40), and CPI inflation dating back to **1871**, deflated into real purchasing-power dollars.
 3. **Phased Retirement Modeling:** Flexible inputs for an early retirement **"Bridge Period"** (configured by month duration and a bridge withdrawal amount) followed by a **"Post-Bridge Period"** withdrawal amount.
-4. **AI Scenario Analyst:** 
-   - Uses local LLMs (like `llama3` or `gemma4:e2b`) via Ollama.
+4. **AI Scenario Analyst:**
+   - Uses local LLMs (like `gemma4:e4b` or `llama3`) via Ollama, supporting both XML-tagged output and Ollama's native `"thinking"` stream for reasoning models.
    - Implements a cognitive reasoning loop: **Decomposed Query Parsing** (for long inputs) $\rightarrow$ **Chain of Thought (CoT)** reasoning $\rightarrow$ **Self-Reflection (SR)** verification.
-   - Delivers real-time streaming updates into Streamlit with thoughts, reflections, and final analysis blocks.
+   - Displays the baseline narrative and a RAM-only multi-turn chat box directly below the chart, forwarding the baseline analysis and prior turns into follow-up questions.
 5. **Interactive Data Visualization:** Dynamic Altair charts for 100 sample portfolio paths showing successful outcomes (blue) vs failures/depletions (red) with zoom, pan, and hover support.
 
 ---
@@ -74,11 +74,13 @@ This will automatically launch the dashboard in your default browser at `http://
 
 ---
 
-## 🧪 Running Tests
+## 🧪 Running Tests & Quality Checks
 
-The project is backed by a robust test suite covering mathematical edge cases, regime classification rules, and mocked LLM streams. Run the tests using:
+The project is backed by an offline test suite (blocking IPv4/IPv6 sockets and DNS) covering mathematical edge cases, regime classification, mocked Ollama streams, scripts, and headless Streamlit `AppTest` UI flows (96% branch coverage):
 ```bash
-uv run pytest
+uv run pytest --cov=src/mest --cov-branch
+uv run ruff check src tests scripts
+uv run mypy src tests scripts
 ```
 
 ---

@@ -20,7 +20,7 @@ Before running the application, ensure you have the following installed on your 
    ```bash
    uv sync
    ```
-   This will automatically create a `.venv` directory and install `polars`, `streamlit`, `altair`, `pandas`, `requests`, and other required libraries.
+   This will automatically create a `.venv` directory and install `polars`, `numpy`, `streamlit`, `altair`, `requests`, `loguru`, and the development/testing tools.
 
 ---
 
@@ -89,13 +89,13 @@ Directly below the Simulation Paths chart is the **AI Scenario Analyst** section
 
 ### 🚀 Running the Baseline Analysis
 1. Click the **"Run AI Scenario Analysis"** button.
-2. The application will query your local Ollama server. You will see the assistant's reasoning stream dynamically:
-   * **Chain of Thought (CoT):** Displays the step-by-step financial reasoning and deductions under the `💭 Chain of Thought` expander.
+2. The application will query your local Ollama server and show live status updates while the model thinks. You will see the assistant's reasoning stream dynamically:
+   * **Chain of Thought (CoT):** Displays step-by-step financial reasoning (including Ollama's native `"thinking"` stream for reasoning models like `gemma4`) under the `💭 Chain of Thought` expander.
    * **Self-Reflection (SR):** Displays the self-reflection steps under the `🤔 Self-Reflection` expander, where the model checks its calculations for errors or fallacies.
-   * **Narrative:** The final plain-English translation of your scenario settings and statistical realities is streamed directly into the tab.
+   * **Narrative:** The final plain-English translation of your scenario settings and statistical realities is streamed directly below the button and stays visible while you chat.
 
 ### 💬 Chatting with the LLM Analyst
-At the bottom of the tab, a chat window allows you to ask the model specific questions:
-* Ask questions like: *"Why does this portfolio fail?"* or *"How would increasing the bridge period by 2 years affect my worst-case scenario?"*
-* The model will answer your question, streaming its thinking process, self-reflection, and final answer in real-time.
+Directly below the baseline analysis is the **Chat with LLM Analyst** frame, with the **"Ask a question about this scenario..."** input box pinned at the bottom of the screen:
+* Ask follow-up questions like: *"Why does this portfolio fail?"* or *"How would increasing the bridge period by 2 years affect my worst-case scenario?"*
+* Follow-up questions automatically include both the saved baseline analysis and prior conversation turns so you can iterate naturally.
 * **Privacy Check:** All chat histories are stored strictly in your computer's RAM (`st.session_state`) and are never written to disk or sent to external cloud servers.

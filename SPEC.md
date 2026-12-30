@@ -198,7 +198,7 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 
 ## 5. Development Phases
 
-The project will be built in four discrete, incremental phases adhering strictly to TDD and the Ping-Pong protocol:
+The project is built in five discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
 
 ### Phase 1: Data Engine & Simulation Core (TDD)
 - **Goal**: Implement historical data parsing and the Monte Carlo simulation core.
@@ -233,8 +233,8 @@ The project will be built in four discrete, incremental phases adhering strictly
 - **Deliverables**:
   - Hardened `data_loader.py` (null/NaN/Inf, date format/order/uniqueness, bounds, Int64 coercion, exception chaining).
   - Hardened `simulator.py` (fail-fast validation, unbiased lognormal drift, real-return inflation/CPI deflation, configurable `equity_weight`, empirical bootstrap stats, zero-copy NumPy-to-Polars ingestion, strict typing).
-  - Hardened `classifier.py` (finite/non-negative validation) and `orchestrator.py` (chunk-invariant `parse_tokens`, context-managed HTTP streaming, mid-stream error handling, strict list decomposition, `loguru` logging, multi-turn `chat_history`).
-  - Hardened `dashboard.py` (zero external font imports, CWD-independent data path, cached Ollama model list, Polars unpivot, `width="stretch"`, full macro payload, working chat memory, clean sub-question rendering) + `tests/test_ui.py` (`AppTest`).
+  - Hardened `classifier.py` (finite/non-negative validation) and `orchestrator.py` (chunk-invariant `_XmlStreamParser`, Ollama native `"thinking"` streaming, context-managed HTTP streaming, mid-stream error handling, strict list decomposition, `loguru` logging, multi-turn `chat_history`).
+  - Hardened `dashboard.py` (zero external font imports, CWD-independent data path, cached Ollama model list, Polars `.unpivot()`, `width="stretch"`, full macro payload + `equity_weight` slider, unified main-view layout with top-level pinned `st.chat_input`, persisted baseline analysis forwarded to chat, live reasoning status/fallback, clean sub-question rendering) + `tests/test_ui.py` (`AppTest`).
   - Hardened `scripts/download_historical_data.py` (`https://`, drop unused `E`, safe date parsing) + `tests/test_scripts.py`.
   - Clean `pyproject.toml` dependencies, dev group, `ruff`/`mypy` configs, upgraded `uv.lock` passing `pip-audit`, and updated documentation links.
 
