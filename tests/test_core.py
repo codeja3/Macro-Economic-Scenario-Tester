@@ -76,6 +76,123 @@ def test_load_historical_data_invalid_date_type(tmp_path: Path) -> None:
     assert "must be string" in str(exc_info.value).lower()
 
 
+def test_load_historical_data_empty_csv(tmp_path: Path) -> None:
+    """Verifies that a header-only CSV raises DataLoaderError."""
+    empty_file = tmp_path / "empty.csv"
+    empty_file.write_text("date,sp500_tr_return,cpi_index,treasury_10yr_yield\n")
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(empty_file)
+    assert "empty" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_null_values(tmp_path: Path) -> None:
+    """Verifies that null cells in required columns raise DataLoaderError."""
+    null_file = tmp_path / "nulls.csv"
+    null_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,,0.001,0.035\n"
+        "1928-02-01,0.012,0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(null_file)
+    assert "null" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_non_finite_values(tmp_path: Path) -> None:
+    """Verifies that NaN or Inf values raise DataLoaderError."""
+    nan_file = tmp_path / "nan.csv"
+    nan_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,NaN,0.001,0.035\n"
+        "1928-02-01,0.012,0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(nan_file)
+    assert "finite" in str(exc_info.value).lower()
+
+    inf_file = tmp_path / "inf.csv"
+    inf_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,inf,0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(inf_file)
+    assert "finite" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_invalid_date_format(tmp_path: Path) -> None:
+    """Verifies that non-ISO dates raise DataLoaderError."""
+    bad_date = tmp_path / "bad_date.csv"
+    bad_date.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "not-a-date,0.012,-0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(bad_date)
+    assert "date" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_duplicate_and_unsorted_dates(tmp_path: Path) -> None:
+    """Verifies that duplicate or out-of-order dates raise DataLoaderError."""
+    dup_file = tmp_path / "dup.csv"
+    dup_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,0.012,-0.001,0.035\n"
+        "1928-01-01,0.008,0.002,0.036\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(dup_file)
+    assert "duplicate" in str(exc_info.value).lower()
+
+    unsorted_file = tmp_path / "unsorted.csv"
+    unsorted_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-02-01,0.008,0.002,0.036\n"
+        "1928-01-01,0.012,-0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(unsorted_file)
+    assert "sorted" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_out_of_bounds_values(tmp_path: Path) -> None:
+    """Verifies that returns, CPI, or yields <= -1.0 raise DataLoaderError."""
+    for col_vals in [
+        "1928-01-01,-1.0,0.001,0.035\n",
+        "1928-01-01,0.01,-1.0,0.035\n",
+        "1928-01-01,0.01,0.001,-1.05\n",
+    ]:
+        bad_file = tmp_path / "oob.csv"
+        bad_file.write_text(
+            "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n" + col_vals
+        )
+        with pytest.raises(DataLoaderError) as exc_info:
+            load_historical_data(bad_file)
+        assert "-1.0" in str(exc_info.value)
+
+
+def test_load_historical_data_integer_columns_coerced(tmp_path: Path) -> None:
+    """Verifies that integer numeric CSV values are safely cast to Float64."""
+    int_file = tmp_path / "ints.csv"
+    int_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,0,0,0\n"
+    )
+    df = load_historical_data(int_file)
+    assert df.schema["sp500_tr_return"] == pl.Float64
+    assert df.schema["cpi_index"] == pl.Float64
+    assert df.schema["treasury_10yr_yield"] == pl.Float64
+
+
+def test_load_historical_data_preserves_exception_cause(tmp_path: Path) -> None:
+    """Verifies that read_csv errors preserve exception chaining (__cause__)."""
+    corrupt_file = tmp_path / "corrupt_chain.csv"
+    corrupt_file.write_bytes(b"\x00\xff\x00\xff\r\n\xff\xff")
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(corrupt_file)
+    assert exc_info.value.__cause__ is not None
+
+
 def test_simulation_zero_withdrawals() -> None:
     """Validate that success rates are exactly 100% if withdrawals are $0."""
     config = SimulationConfig(
