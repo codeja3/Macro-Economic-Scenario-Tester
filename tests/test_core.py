@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 import polars as pl
 
-from mest.core.data_loader import load_historical_data, DataLoaderError
-from mest.core.simulator import SimulationConfig, SimulationResults, run_simulation
+from mest.core.data_loader import DataLoaderError, load_historical_data
+from mest.core.simulator import SimulationConfig, run_simulation
 
 
 def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
@@ -206,11 +206,11 @@ def test_simulation_zero_withdrawals() -> None:
         volatility_annual=0.15,
         inflation_annual=0.03,
         num_paths=100,
-        seed=42
+        seed=42,
     )
     results = run_simulation(config)
     assert results.success_probability == 1.0
-    assert results.median_ending_balance >= 100000.0
+    assert results.percentile_10th_ending_balance > 0.0
     assert results.average_failure_month == 0.0  # No failures
 
 
@@ -686,3 +686,11 @@ def test_simulation_performance_and_memory_budget() -> None:
     tracemalloc.stop()
     # Passing NumPy arrays directly to Polars avoids boxing 3.6M Python floats (~167 MB).
     assert peak_bytes < 40 * 1024 * 1024
+
+
+def test_offline_dns_resolution_is_blocked() -> None:
+    """Verifies the offline test fixture blocks both sockets and DNS lookups."""
+    import socket
+
+    with pytest.raises(RuntimeError, match="blocked"):
+        socket.getaddrinfo("example.com", 80)

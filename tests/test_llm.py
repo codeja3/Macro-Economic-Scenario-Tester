@@ -1,7 +1,9 @@
 """Unit tests for the orchestration and LLM layer of MEST."""
 
+from collections.abc import Generator
 import json
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
+
 import pytest
 import requests
 
@@ -252,7 +254,7 @@ def test_stream_cot_sr_closes_http_response_and_handles_midstream_error() -> Non
     mock_resp = MagicMock()
     mock_resp.__enter__.return_value = mock_resp
 
-    def failing_iter_lines():
+    def failing_iter_lines() -> Generator[bytes, None, None]:
         yield json.dumps({"response": "<response>Partial ", "done": False}).encode("utf-8")
         raise requests.exceptions.ChunkedEncodingError("connection reset mid-stream")
 

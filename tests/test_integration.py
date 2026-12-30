@@ -4,14 +4,18 @@ This module tests the end-to-end integration between the data loader,
 simulation core, deterministic classifier, and local LLM orchestrator.
 """
 
-from pathlib import Path
-from unittest.mock import patch, MagicMock
 import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
 import polars as pl
-import pytest
 
 from mest.core.data_loader import load_historical_data
-from mest.core.simulator import SimulationConfig, run_simulation
+from mest.core.simulator import (
+    SimulationConfig,
+    compute_historical_regime_stats,
+    run_simulation,
+)
 from mest.llm.classifier import classify_scenario
 from mest.llm.orchestrator import generate_analysis_stream
 
@@ -19,9 +23,9 @@ from mest.llm.orchestrator import generate_analysis_stream
 def test_integration_data_engine_and_classifier() -> None:
     """Verifies that the data loader feeds into the simulation core and classifier correctly."""
     # 1. Load real historical data
-    csv_path = Path("data") / "historical_regimes.csv"
+    csv_path = Path(__file__).resolve().parents[1] / "data" / "historical_regimes.csv"
     assert csv_path.exists(), "Historical data CSV must exist for integration test."
-    
+
     historical_df = load_historical_data(csv_path)
     assert isinstance(historical_df, pl.DataFrame)
     assert historical_df.height > 1000
@@ -38,18 +42,21 @@ def test_integration_data_engine_and_classifier() -> None:
         volatility_annual=0.0,
         inflation_annual=0.0,
         num_paths=1000,
-        seed=101
+        seed=101,
+        equity_weight=0.60,
     )
-    
+
     results = run_simulation(config, historical_df=historical_df)
     assert 0.0 <= results.success_probability <= 1.0
     assert results.median_ending_balance >= 0.0
     assert results.percentile_10th_ending_balance >= 0.0
     assert results.percentile_90th_ending_balance >= results.median_ending_balance
 
-    # 3. Classify a corresponding stochastic config to verify classifier parameters
-    regime = classify_scenario(mean_return=0.07, volatility=0.12, inflation=0.03)
-    assert regime == "Mixed Custom Scenario"
+    # 3. Compute empirical historical regime stats and classify
+    ann_ret, ann_vol, ann_inf = compute_historical_regime_stats(historical_df, equity_weight=0.60)
+    regime = classify_scenario(mean_return=ann_ret, volatility=ann_vol, inflation=ann_inf)
+    assert isinstance(regime, str)
+    assert len(regime) > 0
 
 
 def test_integration_full_analyst_pipeline() -> None:

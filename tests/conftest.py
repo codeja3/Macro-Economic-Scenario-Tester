@@ -6,27 +6,27 @@ no real external or local network requests are made during test execution.
 
 from pathlib import Path
 import socket
+from typing import Any, NoReturn
+
 import pytest
 
 
 @pytest.fixture(autouse=True)
-def block_external_sockets() -> None:
-    """Disable all network socket connects during test runs.
+def block_external_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disable all network socket connects and DNS lookups during test runs.
 
     This ensures that the test suite is 100% offline and that no accidental
     network requests are made to the local Ollama API or external services.
     """
-    original_socket = socket.socket
 
-    def socket_disabled(*args, **kwargs):
+    def socket_disabled(*args: Any, **kwargs: Any) -> NoReturn:
         raise RuntimeError(
-            "Real network and socket connections are blocked in this test suite. "
+            "Real network, DNS, and socket connections are blocked in this test suite. "
             "Ensure all LLM or API requests are properly mocked."
         )
 
-    socket.socket = socket_disabled
-    yield
-    socket.socket = original_socket
+    monkeypatch.setattr(socket, "socket", socket_disabled)
+    monkeypatch.setattr(socket, "getaddrinfo", socket_disabled)
 
 
 @pytest.fixture
