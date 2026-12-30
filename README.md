@@ -14,10 +14,10 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
 
 ## 🌟 Key Features
 
-1. **High-Performance Math Engine:** Vectorized Monte Carlo and historical bootstrap simulations powered by [Polars](https://pola.rs/) executing 10,000 paths in under **0.1 seconds**.
-2. **Dual Simulation Modes:**
-   - **Monte Carlo Stochastic:** Generates paths using lognormal stock return distributions parameterized by expected return, volatility, and inflation.
-   - **Historical Bootstrap:** Randomly samples monthly returns with replacement from actual U.S. stock (S&P 500 total return), CPI inflation, and bond yield data dating back to **1871**.
+1. **High-Performance Math Engine:** Vectorized Monte Carlo and historical bootstrap simulations powered by [Polars](https://pola.rs/) executing 10,000 × 360-month paths in under **0.2 seconds** (well below the 2-second SLA).
+2. **Dual Real-Dollar Simulation Modes:**
+   - **Monte Carlo Stochastic:** Generates paths using unbiased arithmetic-mean lognormal return distributions deflated by expected annual inflation into today's real dollars.
+   - **Historical Bootstrap:** Randomly samples paired monthly S&P 500 total returns, 10-Year Treasury yields (configurable equity/bond allocation, default 60/40), and CPI inflation dating back to **1871**, deflated into real purchasing-power dollars.
 3. **Phased Retirement Modeling:** Flexible inputs for an early retirement **"Bridge Period"** (configured by month duration and a bridge withdrawal amount) followed by a **"Post-Bridge Period"** withdrawal amount.
 4. **AI Scenario Analyst:** 
    - Uses local LLMs (like `llama3` or `gemma4:e2b`) via Ollama.
@@ -41,10 +41,10 @@ graph TD
 ```
 
 ### Module File References
-* **Frontend UI:** [dashboard.py](file:///Users/yiannis/Projects/myFinances/mest/src/mest/ui/dashboard.py) manages the sliders, layouts, and sessions.
-* **Math Engine:** [simulator.py](file:///Users/yiannis/Projects/myFinances/mest/src/mest/core/simulator.py) handles Monte Carlo calculations and historical bootstrap distributions.
-* **AI Orchestrator:** [orchestrator.py](file:///Users/yiannis/Projects/myFinances/mest/src/mest/llm/orchestrator.py) manages prompts, parses XML tags, and streams LLM output.
-* **Scenario Classifier:** [classifier.py](file:///Users/yiannis/Projects/myFinances/mest/src/mest/llm/classifier.py) deterministically classifies economic regimes.
+* **Frontend UI:** [dashboard.py](src/mest/ui/dashboard.py) manages the sliders, layouts, and sessions.
+* **Math Engine:** [simulator.py](src/mest/core/simulator.py) handles Monte Carlo calculations and historical bootstrap distributions.
+* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages prompts, parses XML tags, and streams LLM output.
+* **Scenario Classifier:** [classifier.py](src/mest/llm/classifier.py) deterministically classifies economic regimes.
 
 ---
 
@@ -84,4 +84,4 @@ uv run pytest
 ---
 
 ## 📖 Learn More
-For detailed guides on how to configure decumulation parameters, navigate the UI widgets, or configure the AI Analyst model dropdown, check out the comprehensive [MEST User Manual](file:///Users/yiannis/Projects/myFinances/mest/MANUAL.md).
+For detailed guides on how to configure decumulation parameters, navigate the UI widgets, or configure the AI Analyst model dropdown, check out the comprehensive [MEST User Manual](MANUAL.md).

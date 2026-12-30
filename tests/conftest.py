@@ -6,27 +6,38 @@ no real external or local network requests are made during test execution.
 
 from pathlib import Path
 import socket
+from typing import Any, NoReturn
+
 import pytest
 
 
 @pytest.fixture(autouse=True)
-def block_external_sockets() -> None:
-    """Disable all network socket connects during test runs.
+def block_external_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disable all network socket connects and DNS lookups during test runs.
 
-    This ensures that the test suite is 100% offline and that no accidental
-    network requests are made to the local Ollama API or external services.
+    Allows in-process AF_UNIX self-pipes (used by asyncio/Streamlit AppTest)
+    while blocking all IPv4/IPv6 network sockets and DNS resolution so no
+    accidental requests are made to Ollama or external services.
     """
     original_socket = socket.socket
 
-    def socket_disabled(*args, **kwargs):
+    def socket_guarded(*args: Any, **kwargs: Any) -> Any:
+        family = args[0] if args else kwargs.get("family", socket.AF_INET)
+        if family == getattr(socket, "AF_UNIX", -1):
+            return original_socket(*args, **kwargs)
         raise RuntimeError(
-            "Real network and socket connections are blocked in this test suite. "
+            "Real network, DNS, and socket connections are blocked in this test suite. "
             "Ensure all LLM or API requests are properly mocked."
         )
 
-    socket.socket = socket_disabled
-    yield
-    socket.socket = original_socket
+    def dns_disabled(*args: Any, **kwargs: Any) -> NoReturn:
+        raise RuntimeError(
+            "Real network, DNS, and socket connections are blocked in this test suite. "
+            "Ensure all LLM or API requests are properly mocked."
+        )
+
+    monkeypatch.setattr(socket, "socket", socket_guarded)
+    monkeypatch.setattr(socket, "getaddrinfo", dns_disabled)
 
 
 @pytest.fixture

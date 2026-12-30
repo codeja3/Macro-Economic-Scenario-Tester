@@ -7,9 +7,28 @@ This module implements the cognitive architecture reasoning loop, including:
 4. Asynchronous streaming of structured chunks (thoughts, reflections, responses).
 """
 
+from collections.abc import Generator, Iterator
 import json
-from typing import Any, Generator
+import os
+import re
+from typing import Any
+
+from loguru import logger
 import requests
+
+OLLAMA_BASE_URL = os.getenv("MEST_OLLAMA_URL", "http://localhost:11434")
+
+_LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+(.+)$")
+
+_TAG_TRANSITIONS: dict[str, str] = {
+    "<thought>": "thought",
+    "</thought>": "response",
+    "<reflection>": "reflection",
+    "</reflection>": "response",
+    "<response>": "response",
+    "</response>": "response",
+}
+_SAFE_TAIL_LEN = max(len(tag) for tag in _TAG_TRANSITIONS) - 1
 
 
 def decompose_query(query: str, model: str = "llama3") -> list[str]:
@@ -37,111 +56,129 @@ def decompose_query(query: str, model: str = "llama3") -> list[str]:
     }
 
     try:
-        response = requests.post("http://localhost:11434/api/generate", json=payload, timeout=180)
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/api/generate", json=payload, timeout=180
+        )
         response.raise_for_status()
         data = response.json()
-        response_text = data.get("response", "")
-    except Exception:
-        # Fallback to the original query if Ollama call fails
+        response_text = str(data.get("response", ""))
+    except (requests.RequestException, ValueError) as err:
+        logger.warning("Ollama query decomposition failed; falling back to original query: {}", err)
         return [query]
 
-    # Parse numbered list of sub-questions
-    sub_questions = []
-    for line in response_text.split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        # Check if line starts with a digit followed by a dot or is a list item
-        if line[0].isdigit() or line.startswith("-") or line.startswith("*"):
-            # Try splitting by dot for numbered list
-            parts = line.split(".", 1)
-            if len(parts) > 1 and parts[0].strip().isdigit():
-                sub_questions.append(parts[1].strip())
-            else:
-                sub_questions.append(line.lstrip("-* ").strip())
+    sub_questions: list[str] = []
+    for raw_line in response_text.splitlines():
+        match = _LIST_ITEM_RE.match(raw_line)
+        if match:
+            cleaned = match.group(1).strip()
+            if cleaned:
+                sub_questions.append(cleaned)
 
-    # Fallback to original query if parser fails to find sub-questions
     return sub_questions if sub_questions else [query]
 
 
-def parse_tokens(response_stream: Generator[str, None, None]) -> Generator[dict[str, str], None, None]:
+class _XmlStreamParser:
+    """Incremental, chunk-invariant XML tag parser for <thought>/<reflection>/<response>."""
+
+    def __init__(self) -> None:
+        self._state = "response"
+        self._buffer = ""
+
+    def feed(self, token: str) -> Generator[dict[str, str], None, None]:
+        """Feeds one token chunk and yields any safely parsed typed chunks."""
+        self._buffer += token
+
+        while True:
+            earliest_idx = -1
+            earliest_tag = ""
+            for tag in _TAG_TRANSITIONS:
+                idx = self._buffer.find(tag)
+                if idx != -1 and (earliest_idx == -1 or idx < earliest_idx):
+                    earliest_idx = idx
+                    earliest_tag = tag
+
+            if earliest_idx == -1:
+                break
+
+            if earliest_idx > 0:
+                yield {"type": self._state, "content": self._buffer[:earliest_idx]}
+            self._state = _TAG_TRANSITIONS[earliest_tag]
+            self._buffer = self._buffer[earliest_idx + len(earliest_tag) :]
+
+        if len(self._buffer) > _SAFE_TAIL_LEN:
+            yield {"type": self._state, "content": self._buffer[:-_SAFE_TAIL_LEN]}
+            self._buffer = self._buffer[-_SAFE_TAIL_LEN:]
+
+    def flush(self) -> Generator[dict[str, str], None, None]:
+        """Flushes any remaining buffered text at end-of-stream."""
+        if self._buffer:
+            yield {"type": self._state, "content": self._buffer}
+            self._buffer = ""
+
+
+def parse_tokens(response_stream: Iterator[str]) -> Generator[dict[str, str], None, None]:
     """Parses a stream of text tokens and yields structured chunks based on XML tags.
 
+    Uses an earliest-tag scanning loop so output is invariant to arbitrary
+    chunk boundaries and never leaks XML tags when multiple tags arrive together.
+
     Args:
-        response_stream: A generator yielding text tokens as they stream from Ollama.
+        response_stream: An iterator yielding text tokens as they stream from Ollama.
 
     Yields:
         Dictionaries containing "type" (thought, reflection, or response) and
         "content" (token chunk).
     """
-    state = "response"  # Default fallback state
-    buffer = ""
-    safe_buffer_len = 15  # Buffer size to prevent splitting a tag (e.g. "</reflection>")
-
+    parser = _XmlStreamParser()
     for token in response_stream:
-        buffer += token
-
-        # Check for state transitions (tags)
-        if "<thought>" in buffer:
-            parts = buffer.split("<thought>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "thought"
-            buffer = parts[1]
-            
-        elif "<reflection>" in buffer:
-            parts = buffer.split("<reflection>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "reflection"
-            buffer = parts[1]
-            
-        elif "<response>" in buffer:
-            parts = buffer.split("<response>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"
-            buffer = parts[1]
-            
-        elif "</thought>" in buffer:
-            parts = buffer.split("</thought>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"  # Fallback to response after thought
-            buffer = parts[1]
-            
-        elif "</reflection>" in buffer:
-            parts = buffer.split("</reflection>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"  # Fallback to response after reflection
-            buffer = parts[1]
-            
-        elif "</response>" in buffer:
-            parts = buffer.split("</response>", 1)
-            if parts[0]:
-                yield {"type": state, "content": parts[0]}
-            state = "response"
-            buffer = parts[1]
-            
-        else:
-            # Yield safe prefix of buffer to keep stream fluid
-            if len(buffer) > safe_buffer_len:
-                yield {"type": state, "content": buffer[:-safe_buffer_len]}
-                buffer = buffer[-safe_buffer_len:]
-
-    # Yield whatever is left in the buffer at the end
-    if buffer:
-        yield {"type": state, "content": buffer}
+        yield from parser.feed(token)
+    yield from parser.flush()
 
 
-def stream_cot_sr(prompt: str, stats: dict[str, Any], model: str = "llama3") -> Generator[dict[str, str], None, None]:
+def _format_chat_history(chat_history: list[dict[str, str]] | None) -> str:
+    """Formats recent RAM-only conversation history into a prompt section."""
+    if not chat_history:
+        return ""
+    lines: list[str] = []
+    for msg in chat_history[-10:]:
+        role = msg.get("role", "user").capitalize()
+        content = msg.get("content", "").strip()
+        if content:
+            lines.append(f"{role}: {content}")
+    if not lines:
+        return ""
+    return "Conversation History:\n" + "\n".join(lines) + "\n\n"
+
+
+def _iter_ollama_chunks(
+    response: requests.Response,
+) -> Generator[dict[str, Any], None, None]:
+    """Decodes NDJSON lines from an Ollama streaming response, logging malformed lines."""
+    for line in response.iter_lines():
+        if not line:
+            continue
+        try:
+            chunk = json.loads(line.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as parse_err:
+            logger.warning("Skipping malformed Ollama stream chunk: {}", parse_err)
+            continue
+        if isinstance(chunk, dict):
+            yield chunk
+
+
+def stream_cot_sr(
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    chat_history: list[dict[str, str]] | None = None,
+) -> Generator[dict[str, str], None, None]:
     """Sends prompt and stats to Ollama and yields parsed thought/reflection/response tokens.
 
     Args:
         prompt: The specific sub-question or user query.
         stats: Dictionary of simulation result metrics.
         model: Local Ollama model name.
+        chat_history: Optional prior conversation turns (RAM-only session context).
 
     Yields:
         Structured chunks with "type" and "content".
@@ -163,8 +200,10 @@ def stream_cot_sr(prompt: str, stats: dict[str, Any], model: str = "llama3") -> 
         "<response>Final plain-English findings...</response>"
     )
 
+    history_block = _format_chat_history(chat_history)
     user_prompt = (
         f"Simulation Stats:\n{json.dumps(stats, indent=2)}\n\n"
+        f"{history_block}"
         f"User Question: {prompt}"
     )
 
@@ -174,46 +213,57 @@ def stream_cot_sr(prompt: str, stats: dict[str, Any], model: str = "llama3") -> 
         "stream": True,
     }
 
+    parser = _XmlStreamParser()
     try:
-        response = requests.post("http://localhost:11434/api/generate", json=payload, stream=True, timeout=180)
-        response.raise_for_status()
-    except Exception as e:
-        # Graceful fallback: yield error message as response content
-        yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {e}"}
-        return
+        with requests.post(
+            f"{OLLAMA_BASE_URL}/api/generate", json=payload, stream=True, timeout=180
+        ) as response:
+            response.raise_for_status()
+            try:
+                for chunk in _iter_ollama_chunks(response):
+                    native_thinking = chunk.get("thinking", "")
+                    if native_thinking:
+                        yield {"type": "thought", "content": str(native_thinking)}
+                    resp_token = chunk.get("response", "")
+                    if resp_token:
+                        yield from parser.feed(str(resp_token))
+            except requests.RequestException as stream_err:
+                logger.error("Ollama stream interrupted mid-response: {}", stream_err)
+                yield from parser.flush()
+                yield {
+                    "type": "response",
+                    "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_err}]",
+                }
+                return
+            yield from parser.flush()
+    except requests.RequestException as err:
+        logger.error("Failed to connect to local Ollama instance: {}", err)
+        yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {err}"}
 
-    # Inner generator yielding raw strings
-    def raw_token_generator() -> Generator[str, None, None]:
-        for line in response.iter_lines():
-            if line:
-                try:
-                    chunk = json.loads(line.decode("utf-8"))
-                    yield chunk.get("response", "")
-                except Exception:
-                    continue
 
-    # Pipe raw strings through token tag parser
-    yield from parse_tokens(raw_token_generator())
-
-
-def generate_analysis_stream(prompt: str, stats: dict[str, Any], model: str = "llama3") -> Generator[dict[str, str], None, None]:
+def generate_analysis_stream(
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    chat_history: list[dict[str, str]] | None = None,
+) -> Generator[dict[str, str], None, None]:
     """Main orchestrator entry point. Streams analysis for both short and long queries.
 
     Args:
         prompt: The user query string.
         stats: Dictionary of simulation result metrics.
         model: Local Ollama model name.
+        chat_history: Optional prior conversation turns (RAM-only session context).
 
     Yields:
         Structured chunks containing type (sub_question, thought, reflection, response)
         and content.
     """
-    # Token check: Decompose if query is > 50 tokens (words)
     tokens = prompt.split()
     if len(tokens) > 50:
         sub_questions = decompose_query(prompt, model=model)
         for sq in sub_questions:
             yield {"type": "sub_question", "content": sq}
-            yield from stream_cot_sr(sq, stats, model=model)
+            yield from stream_cot_sr(sq, stats, model=model, chat_history=chat_history)
     else:
-        yield from stream_cot_sr(prompt, stats, model=model)
+        yield from stream_cot_sr(prompt, stats, model=model, chat_history=chat_history)

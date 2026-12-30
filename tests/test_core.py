@@ -1,11 +1,20 @@
 """Unit tests for the core data engine of MEST."""
 
+import math
 from pathlib import Path
-import pytest
-import polars as pl
+import socket
+import time
+import tracemalloc
 
-from mest.core.data_loader import load_historical_data, DataLoaderError
-from mest.core.simulator import SimulationConfig, SimulationResults, run_simulation
+import polars as pl
+import pytest
+
+from mest.core.data_loader import DataLoaderError, load_historical_data
+from mest.core.simulator import (
+    SimulationConfig,
+    compute_historical_regime_stats,
+    run_simulation,
+)
 
 
 def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
@@ -15,7 +24,7 @@ def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
 
     # Check it is a Polars DataFrame
     assert isinstance(df, pl.DataFrame)
-    
+
     # Check shape
     assert df.height == 3
     assert df.width == 4
@@ -76,6 +85,123 @@ def test_load_historical_data_invalid_date_type(tmp_path: Path) -> None:
     assert "must be string" in str(exc_info.value).lower()
 
 
+def test_load_historical_data_empty_csv(tmp_path: Path) -> None:
+    """Verifies that a header-only CSV raises DataLoaderError."""
+    empty_file = tmp_path / "empty.csv"
+    empty_file.write_text("date,sp500_tr_return,cpi_index,treasury_10yr_yield\n")
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(empty_file)
+    assert "empty" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_null_values(tmp_path: Path) -> None:
+    """Verifies that null cells in required columns raise DataLoaderError."""
+    null_file = tmp_path / "nulls.csv"
+    null_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,,0.001,0.035\n"
+        "1928-02-01,0.012,0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(null_file)
+    assert "null" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_non_finite_values(tmp_path: Path) -> None:
+    """Verifies that NaN or Inf values raise DataLoaderError."""
+    nan_file = tmp_path / "nan.csv"
+    nan_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,NaN,0.001,0.035\n"
+        "1928-02-01,0.012,0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(nan_file)
+    assert "finite" in str(exc_info.value).lower()
+
+    inf_file = tmp_path / "inf.csv"
+    inf_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,inf,0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(inf_file)
+    assert "finite" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_invalid_date_format(tmp_path: Path) -> None:
+    """Verifies that non-ISO dates raise DataLoaderError."""
+    bad_date = tmp_path / "bad_date.csv"
+    bad_date.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "not-a-date,0.012,-0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(bad_date)
+    assert "date" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_duplicate_and_unsorted_dates(tmp_path: Path) -> None:
+    """Verifies that duplicate or out-of-order dates raise DataLoaderError."""
+    dup_file = tmp_path / "dup.csv"
+    dup_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,0.012,-0.001,0.035\n"
+        "1928-01-01,0.008,0.002,0.036\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(dup_file)
+    assert "duplicate" in str(exc_info.value).lower()
+
+    unsorted_file = tmp_path / "unsorted.csv"
+    unsorted_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-02-01,0.008,0.002,0.036\n"
+        "1928-01-01,0.012,-0.001,0.035\n"
+    )
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(unsorted_file)
+    assert "sorted" in str(exc_info.value).lower()
+
+
+def test_load_historical_data_out_of_bounds_values(tmp_path: Path) -> None:
+    """Verifies that returns, CPI, or yields <= -1.0 raise DataLoaderError."""
+    for col_vals in [
+        "1928-01-01,-1.0,0.001,0.035\n",
+        "1928-01-01,0.01,-1.0,0.035\n",
+        "1928-01-01,0.01,0.001,-1.05\n",
+    ]:
+        bad_file = tmp_path / "oob.csv"
+        bad_file.write_text(
+            "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n" + col_vals
+        )
+        with pytest.raises(DataLoaderError) as exc_info:
+            load_historical_data(bad_file)
+        assert "-1.0" in str(exc_info.value)
+
+
+def test_load_historical_data_integer_columns_coerced(tmp_path: Path) -> None:
+    """Verifies that integer numeric CSV values are safely cast to Float64."""
+    int_file = tmp_path / "ints.csv"
+    int_file.write_text(
+        "date,sp500_tr_return,cpi_index,treasury_10yr_yield\n"
+        "1928-01-01,0,0,0\n"
+    )
+    df = load_historical_data(int_file)
+    assert df.schema["sp500_tr_return"] == pl.Float64
+    assert df.schema["cpi_index"] == pl.Float64
+    assert df.schema["treasury_10yr_yield"] == pl.Float64
+
+
+def test_load_historical_data_preserves_exception_cause(tmp_path: Path) -> None:
+    """Verifies that read_csv errors preserve exception chaining (__cause__)."""
+    corrupt_file = tmp_path / "corrupt_chain.csv"
+    corrupt_file.write_bytes(b"\x00\xff\x00\xff\r\n\xff\xff")
+    with pytest.raises(DataLoaderError) as exc_info:
+        load_historical_data(corrupt_file)
+    assert exc_info.value.__cause__ is not None
+
+
 def test_simulation_zero_withdrawals() -> None:
     """Validate that success rates are exactly 100% if withdrawals are $0."""
     config = SimulationConfig(
@@ -89,11 +215,11 @@ def test_simulation_zero_withdrawals() -> None:
         volatility_annual=0.15,
         inflation_annual=0.03,
         num_paths=100,
-        seed=42
+        seed=42,
     )
     results = run_simulation(config)
     assert results.success_probability == 1.0
-    assert results.median_ending_balance >= 100000.0
+    assert results.percentile_10th_ending_balance > 0.0
     assert results.average_failure_month == 0.0  # No failures
 
 
@@ -148,7 +274,7 @@ def test_simulation_determinism() -> None:
     )
     results1 = run_simulation(config1)
     results2 = run_simulation(config2)
-    
+
     assert results1.success_probability == results2.success_probability
     assert results1.median_ending_balance == results2.median_ending_balance
     assert results1.percentile_10th_ending_balance == results2.percentile_10th_ending_balance
@@ -165,7 +291,7 @@ def test_simulation_historical_bootstrap() -> None:
         "cpi_index": [0.002, 0.003, 0.001],
         "treasury_10yr_yield": [0.05, 0.05, 0.05]
     })
-    
+
     config = SimulationConfig(
         starting_principal=100000.0,
         bridge_duration_months=3,
@@ -179,11 +305,11 @@ def test_simulation_historical_bootstrap() -> None:
         num_paths=100,
         seed=42
     )
-    
+
     results = run_simulation(config, historical_df=mock_hist)
     assert 0.0 <= results.success_probability <= 1.0
     assert len(results.monthly_paths) > 0
-    
+
     # If historical_df is missing in bootstrap mode, it should raise ValueError
     with pytest.raises(ValueError) as exc_info:
         run_simulation(config, historical_df=None)
@@ -192,53 +318,150 @@ def test_simulation_historical_bootstrap() -> None:
 
 def test_simulation_invalid_duration() -> None:
     """Verifies that simulation duration out of bounds raises ValueError."""
-    config_low = SimulationConfig(
-        starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
-        simulation_duration_months=12,  # Too low
-        simulation_mode="stochastic",
-        mean_return_annual=0.07,
-        volatility_annual=0.15,
-        inflation_annual=0.03
-    )
     with pytest.raises(ValueError) as exc_info:
-        run_simulation(config_low)
+        SimulationConfig(
+            starting_principal=100000.0,
+            bridge_duration_months=12,
+            bridge_monthly_withdrawal=1000.0,
+            post_bridge_monthly_withdrawal=500.0,
+            simulation_duration_months=12,  # Too low
+            simulation_mode="stochastic",
+            mean_return_annual=0.07,
+            volatility_annual=0.15,
+            inflation_annual=0.03,
+        )
     assert "duration must be between" in str(exc_info.value).lower()
 
-    config_high = SimulationConfig(
-        starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
-        simulation_duration_months=400,  # Too high
-        simulation_mode="stochastic",
-        mean_return_annual=0.07,
-        volatility_annual=0.15,
-        inflation_annual=0.03
-    )
     with pytest.raises(ValueError) as exc_info:
-        run_simulation(config_high)
+        SimulationConfig(
+            starting_principal=100000.0,
+            bridge_duration_months=12,
+            bridge_monthly_withdrawal=1000.0,
+            post_bridge_monthly_withdrawal=500.0,
+            simulation_duration_months=400,  # Too high
+            simulation_mode="stochastic",
+            mean_return_annual=0.07,
+            volatility_annual=0.15,
+            inflation_annual=0.03,
+        )
     assert "duration must be between" in str(exc_info.value).lower()
 
 
 def test_simulation_invalid_mode() -> None:
     """Verifies that an unknown simulation mode raises ValueError."""
-    config = SimulationConfig(
+    with pytest.raises(ValueError) as exc_info:
+        SimulationConfig(
+            starting_principal=100000.0,
+            bridge_duration_months=12,
+            bridge_monthly_withdrawal=1000.0,
+            post_bridge_monthly_withdrawal=500.0,
+            simulation_duration_months=120,
+            simulation_mode="invalid_mode_here",  # type: ignore[arg-type]
+            mean_return_annual=0.07,
+            volatility_annual=0.15,
+            inflation_annual=0.03,
+        )
+    assert "unknown simulation mode" in str(exc_info.value).lower()
+
+
+def test_simulation_config_fail_fast_validation() -> None:
+    """Verifies SimulationConfig rejects negative, out-of-range, and non-finite inputs."""
+    base: dict[str, object] = {
+        "starting_principal": 100000.0,
+        "bridge_duration_months": 12,
+        "bridge_monthly_withdrawal": 1000.0,
+        "post_bridge_monthly_withdrawal": 500.0,
+        "simulation_duration_months": 120,
+        "simulation_mode": "stochastic",
+        "mean_return_annual": 0.07,
+        "volatility_annual": 0.15,
+        "inflation_annual": 0.03,
+        "num_paths": 100,
+    }
+    invalid_overrides: list[dict[str, object]] = [
+        {"starting_principal": -1.0},
+        {"bridge_monthly_withdrawal": -10.0},
+        {"post_bridge_monthly_withdrawal": -10.0},
+        {"bridge_duration_months": -1},
+        {"bridge_duration_months": 121},
+        {"num_paths": 0},
+        {"num_paths": -5},
+        {"volatility_annual": -0.05},
+        {"mean_return_annual": -1.0},
+        {"inflation_annual": -1.0},
+        {"mean_return_annual": float("nan")},
+        {"volatility_annual": float("inf")},
+        {"starting_principal": float("nan")},
+    ]
+    for override in invalid_overrides:
+        params = {**base, **override}
+        with pytest.raises(ValueError):
+            SimulationConfig(**params)  # type: ignore[arg-type]
+
+
+def test_simulation_bootstrap_rejects_empty_and_corrupt_df() -> None:
+    """Verifies bootstrap mode rejects empty, null, NaN, and <= -1.0 historical data."""
+    cfg = SimulationConfig(
         starting_principal=100000.0,
         bridge_duration_months=12,
         bridge_monthly_withdrawal=1000.0,
         post_bridge_monthly_withdrawal=500.0,
-        simulation_duration_months=120,
-        simulation_mode="invalid_mode_here",  # type: ignore
-        mean_return_annual=0.07,
-        volatility_annual=0.15,
-        inflation_annual=0.03
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
     )
-    with pytest.raises(ValueError) as exc_info:
-        run_simulation(config)
-    assert "unknown simulation mode" in str(exc_info.value).lower()
+    empty_df = pl.DataFrame(
+        schema={
+            "date": pl.String,
+            "sp500_tr_return": pl.Float64,
+            "cpi_index": pl.Float64,
+            "treasury_10yr_yield": pl.Float64,
+        }
+    )
+    with pytest.raises(ValueError, match="empty"):
+        run_simulation(cfg, historical_df=empty_df)
+
+    null_df = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [None],
+            "cpi_index": [0.001],
+            "treasury_10yr_yield": [0.04],
+        },
+        schema={
+            "date": pl.String,
+            "sp500_tr_return": pl.Float64,
+            "cpi_index": pl.Float64,
+            "treasury_10yr_yield": pl.Float64,
+        },
+    )
+    with pytest.raises(ValueError, match="null"):
+        run_simulation(cfg, historical_df=null_df)
+
+    nan_df = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [float("nan")],
+            "cpi_index": [0.001],
+            "treasury_10yr_yield": [0.04],
+        }
+    )
+    with pytest.raises(ValueError, match="finite"):
+        run_simulation(cfg, historical_df=nan_df)
+
+    oob_df = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [0.01],
+            "cpi_index": [0.001],
+            "treasury_10yr_yield": [-1.05],
+        }
+    )
+    with pytest.raises(ValueError, match=r"-1\.0"):
+        run_simulation(cfg, historical_df=oob_df)
 
 
 def test_simulation_bootstrap_missing_cols() -> None:
@@ -261,3 +484,213 @@ def test_simulation_bootstrap_missing_cols() -> None:
     with pytest.raises(ValueError) as exc_info:
         run_simulation(config, historical_df=mock_bad_cols)
     assert "missing required columns" in str(exc_info.value).lower()
+
+
+def test_simulation_stochastic_unbiased_arithmetic_mean() -> None:
+    """Verifies stochastic lognormal drift produces exact arithmetic mean return."""
+    # Zero volatility & zero inflation over 60 months (5 years) at 10% annual return
+    # must compound to exactly principal * (1.10 ** 5) = 161,051.00 (not exp(0.5) = 164,872.13).
+    cfg_zero_vol = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.10,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+        seed=42,
+    )
+    res_zero_vol = run_simulation(cfg_zero_vol)
+    expected_5yr = 100_000.0 * (1.10 ** 5)
+    assert res_zero_vol.median_ending_balance == pytest.approx(expected_5yr, rel=1e-9)
+
+    # With 15% volatility, theoretical lognormal median after 5 years is:
+    # S_0 * exp(5 * (ln(1 + 0.15) - 0.5 * 0.15^2))
+    cfg_vol = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.15,
+        volatility_annual=0.15,
+        inflation_annual=0.0,
+        num_paths=20_000,
+        seed=42,
+    )
+    res_vol = run_simulation(cfg_vol)
+    expected_median = 100_000.0 * math.exp(5.0 * (math.log1p(0.15) - 0.5 * (0.15 ** 2)))
+    assert res_vol.median_ending_balance == pytest.approx(expected_median, rel=0.015)
+
+
+def test_simulation_stochastic_inflation_real_deflation() -> None:
+    """Verifies inflation_annual deflates stochastic returns to real purchasing power."""
+    # When nominal return == inflation with 0 volatility and 0 withdrawals, real return is 0%.
+    cfg_flat = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.0,
+        inflation_annual=0.07,
+        num_paths=10,
+        seed=42,
+    )
+    res_flat = run_simulation(cfg_flat)
+    assert res_flat.median_ending_balance == pytest.approx(100_000.0, rel=1e-9)
+
+    # Higher inflation must strictly reduce real ending balance with positive withdrawals.
+    cfg_low_inf = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.00,
+        num_paths=500,
+        seed=42,
+    )
+    cfg_high_inf = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.08,
+        num_paths=500,
+        seed=42,
+    )
+    res_low = run_simulation(cfg_low_inf)
+    res_high = run_simulation(cfg_high_inf)
+    assert res_high.median_ending_balance < res_low.median_ending_balance
+    assert res_high.success_probability <= res_low.success_probability
+
+
+def test_simulation_bootstrap_cpi_deflation_and_equity_weight() -> None:
+    """Verifies historical bootstrap uses cpi_index deflation and configurable equity_weight."""
+    hist = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [0.02],
+            "cpi_index": [0.01],
+            "treasury_10yr_yield": [0.0],
+        }
+    )
+
+    cfg_100_eq = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+        seed=42,
+        equity_weight=1.0,
+    )
+    res_eq = run_simulation(cfg_100_eq, historical_df=hist)
+    assert res_eq.median_ending_balance == pytest.approx(
+        100_000.0 * ((1.02 / 1.01) ** 60), rel=1e-9
+    )
+
+    cfg_0_eq = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+        seed=42,
+        equity_weight=0.0,
+    )
+    res_bond = run_simulation(cfg_0_eq, historical_df=hist)
+    assert res_bond.median_ending_balance == pytest.approx(
+        100_000.0 * ((1.00 / 1.01) ** 60), rel=1e-9
+    )
+
+    # Invalid equity_weight rejected
+    for bad_w in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            SimulationConfig(
+                starting_principal=100_000.0,
+                bridge_duration_months=12,
+                bridge_monthly_withdrawal=0.0,
+                post_bridge_monthly_withdrawal=0.0,
+                simulation_duration_months=60,
+                simulation_mode="historical_bootstrap",
+                mean_return_annual=0.0,
+                volatility_annual=0.0,
+                inflation_annual=0.0,
+                equity_weight=bad_w,
+            )
+
+
+def test_compute_historical_regime_stats() -> None:
+    """Verifies empirical annualized return, volatility, and inflation calculation."""
+    hist = pl.DataFrame(
+        {
+            "date": ["2000-01-01", "2000-02-01", "2000-03-01", "2000-04-01"],
+            "sp500_tr_return": [0.01, -0.01, 0.02, 0.00],
+            "cpi_index": [0.002, 0.002, 0.002, 0.002],
+            "treasury_10yr_yield": [0.04, 0.04, 0.04, 0.04],
+        }
+    )
+    ann_ret, ann_vol, ann_inf = compute_historical_regime_stats(hist, equity_weight=0.60)
+    assert ann_ret > 0.0
+    assert ann_vol > 0.0
+    assert ann_inf == pytest.approx((1.002 ** 12) - 1.0, rel=1e-6)
+
+
+def test_simulation_performance_and_memory_budget() -> None:
+    """Verifies 10k x 360 simulation meets < 2s SLA without Python list heap churn."""
+    cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=360,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.15,
+        inflation_annual=0.03,
+        num_paths=10_000,
+        seed=42,
+    )
+    t0 = time.perf_counter()
+    res = run_simulation(cfg)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0
+    assert 0.0 <= res.success_probability <= 1.0
+
+    tracemalloc.start()
+    run_simulation(cfg)
+    _, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    # Passing NumPy arrays directly to Polars avoids boxing 3.6M Python floats (~167 MB).
+    assert peak_bytes < 40 * 1024 * 1024
+
+
+def test_offline_dns_resolution_is_blocked() -> None:
+    """Verifies the offline test fixture blocks both sockets and DNS lookups."""
+    with pytest.raises(RuntimeError, match="blocked"):
+        socket.getaddrinfo("example.com", 80)

@@ -7,28 +7,101 @@ Ollama LLM orchestration.
 """
 
 from pathlib import Path
-from typing import Any
-import requests
+from typing import Any, Literal
+
 import altair as alt
-import pandas as pd
+from loguru import logger
 import polars as pl
+import requests
 import streamlit as st
 
-from mest.core.data_loader import load_historical_data, DataLoaderError
-from mest.core.simulator import SimulationConfig, run_simulation
+from mest.core.data_loader import DataLoaderError, load_historical_data
+from mest.core.simulator import (
+    SimulationConfig,
+    SimulationResults,
+    compute_historical_regime_stats,
+    run_simulation,
+)
 from mest.llm.classifier import classify_scenario
-from mest.llm.orchestrator import generate_analysis_stream
+from mest.llm.orchestrator import OLLAMA_BASE_URL, generate_analysis_stream
 
+DATA_CSV_PATH = Path(__file__).resolve().parents[3] / "data" / "historical_regimes.csv"
+
+
+@st.cache_data(ttl=30)
 def get_ollama_models() -> list[str]:
-    """Fetches available model names from the local Ollama instance."""
+    """Fetches available model names from the local Ollama instance (cached for 30s)."""
     try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=2)
+        response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=2)
         if response.status_code == 200:
             data = response.json()
-            return [m["name"] for m in data.get("models", [])]
-    except Exception:
-        pass
+            return [str(m["name"]) for m in data.get("models", []) if "name" in m]
+    except (requests.RequestException, ValueError, KeyError) as err:
+        logger.warning("Could not fetch local Ollama models: {}", err)
     return []
+
+
+def _render_analysis_stream(
+    prompt: str,
+    stats_payload: dict[str, Any],
+    model: str,
+    chat_history: list[dict[str, str]] | None = None,
+) -> tuple[str, str, str]:
+    """Streams CoT, Self-Reflection, sub-questions, and response chunks into Streamlit."""
+    thought_expander = st.expander("💭 Chain of Thought (CoT)", expanded=False)
+    reflection_expander = st.expander("🤔 Self-Reflection (SR)", expanded=False)
+    response_container = st.container()
+
+    thought_placeholder = thought_expander.empty()
+    reflection_placeholder = reflection_expander.empty()
+    response_placeholder = response_container.empty()
+    response_placeholder.markdown(f"⏳ *Waiting for `{model}`...*")
+
+    thought_text = ""
+    reflection_text = ""
+    response_text = ""
+    reasoning_notice_shown = False
+
+    for chunk in generate_analysis_stream(
+        prompt, stats_payload, model=model, chat_history=chat_history
+    ):
+        chunk_type = chunk["type"]
+        content = chunk["content"]
+        if chunk_type == "thought":
+            thought_text += content
+            thought_placeholder.markdown(thought_text)
+            if not response_text and not reasoning_notice_shown:
+                response_placeholder.markdown(
+                    f"💭 *`{model}` is reasoning — expand **Chain of Thought** above to watch live...*"
+                )
+                reasoning_notice_shown = True
+        elif chunk_type == "reflection":
+            reflection_text += content
+            reflection_placeholder.markdown(reflection_text)
+        elif chunk_type == "response":
+            response_text += content
+            response_placeholder.markdown(response_text)
+        elif chunk_type == "sub_question":
+            prefix = "\n\n---\n\n" if response_text else ""
+            response_text += f"{prefix}**❓ Sub-Question:** {content}\n\n"
+            response_placeholder.markdown(response_text)
+            if thought_text:
+                thought_text += f"\n\n---\n**Sub-Question:** {content}\n\n"
+                thought_placeholder.markdown(thought_text)
+            if reflection_text:
+                reflection_text += f"\n\n---\n**Sub-Question:** {content}\n\n"
+                reflection_placeholder.markdown(reflection_text)
+
+    if not response_text.strip():
+        response_text = (
+            reflection_text.strip()
+            or thought_text.strip()
+            or f"No response text received from `{model}`. Check that the model supports chat generation."
+        )
+        response_placeholder.markdown(response_text)
+
+    return response_text, thought_text, reflection_text
+
 
 # Configure page settings
 st.set_page_config(
@@ -38,23 +111,19 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Custom premium CSS styling (glassmorphism, vibrant colors, premium fonts)
+# Local-only CSS styling (strictly zero external network font requests)
 st.markdown(
     """
     <style>
-    /* Main Background & Fonts */
-    @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Plus+Jakarta+Sans:wght@300;400;600;700&display=swap');
-    
     html, body, [class*="css"] {
-        font-family: 'Plus Jakarta Sans', sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
-    
+
     h1, h2, h3, [class*="stHeader"] {
-        font-family: 'Outfit', sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-weight: 800;
     }
 
-    /* Premium Title Banner */
     .banner-container {
         background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%);
         border-radius: 16px;
@@ -63,7 +132,7 @@ st.markdown(
         border: 1px solid rgba(99, 102, 241, 0.2);
         box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
     }
-    
+
     .banner-title {
         background: linear-gradient(90deg, #6366f1, #a855f7, #ec4899);
         -webkit-background-clip: text;
@@ -72,7 +141,7 @@ st.markdown(
         font-weight: 800;
         margin: 0;
     }
-    
+
     .banner-subtitle {
         color: #94a3b8;
         font-size: 1.1rem;
@@ -80,7 +149,6 @@ st.markdown(
         margin-bottom: 0;
     }
 
-    /* Glassmorphism Metric Cards */
     .metric-card {
         background: rgba(30, 41, 59, 0.45);
         backdrop-filter: blur(10px);
@@ -108,12 +176,6 @@ st.markdown(
         margin-bottom: 0;
     }
 
-    /* Sidebar Custom styling */
-    .css-163t7ea {
-        background-color: #0b0f19;
-    }
-    
-    /* Help tooltips */
     .stTooltipIcon {
         color: #6366f1 !important;
     }
@@ -127,7 +189,7 @@ st.markdown(
     """
     <div class="banner-container">
         <h1 class="banner-title">MEST</h1>
-        <p class="banner-subtitle">Macro-Economic Scenario Tester for Phased Decumulation & Sequence of Returns Risk (SORR)</p>
+        <p class="banner-subtitle">Macro-Economic Scenario Tester for Phased Decumulation &amp; Sequence of Returns Risk (SORR)</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -144,17 +206,19 @@ def cached_load_data(path: Path) -> pl.DataFrame:
 
 
 @st.cache_data
-def cached_run_simulation(config: SimulationConfig, _historical_df: pl.DataFrame | None = None) -> Any:
+def cached_run_simulation(
+    config: SimulationConfig, _historical_df: pl.DataFrame | None = None
+) -> SimulationResults:
     """Runs Monte Carlo decumulation simulation with caching on config hash."""
     return run_simulation(config, _historical_df)
 
 
-# Ingest data
-csv_path = Path("data") / "historical_regimes.csv"
+# Ingest data from package-anchored path
 try:
-    hist_df = cached_load_data(csv_path)
-except Exception as e:
-    st.error(f"Failed to load historical data: {e}")
+    hist_df = cached_load_data(DATA_CSV_PATH)
+except DataLoaderError as err:
+    logger.error("Failed to load historical data from {}: {}", DATA_CSV_PATH, err)
+    st.error(f"Failed to load historical data: {err}")
     st.stop()
 
 
@@ -163,7 +227,6 @@ except Exception as e:
 # ==========================================
 st.sidebar.markdown("## 🎯 Decumulation Plan")
 
-# 1. Starting Principal
 starting_principal = st.sidebar.slider(
     "Starting Principal ($)",
     min_value=100_000,
@@ -173,109 +236,10 @@ starting_principal = st.sidebar.slider(
     format="%d",
     help=(
         "The initial value of your investment portfolio at the moment retirement decumulation starts. "
-        "All withdrawals will deplete this sum."
+        "All balances and withdrawals are modeled in today's real purchasing-power dollars."
     ),
 )
 
-# 2. Bridge Period Duration
-bridge_duration_months = st.sidebar.slider(
-    "Bridge Duration (Months)",
-    min_value=0,
-    max_value=120,
-    value=60,
-    step=6,
-    help=(
-        "The early retirement phase (e.g. before pension, annuities, or Social Security kicks in). "
-        "This is typically a high-withdrawal bridge phase."
-    ),
-)
-
-# 3. Bridge Monthly Spend
-bridge_monthly_withdrawal = st.sidebar.slider(
-    "Bridge Monthly Withdrawal ($)",
-    min_value=0,
-    max_value=25_000,
-    value=6_000,
-    step=250,
-    help="The nominal monthly dollar amount you plan to withdraw during the bridge period.",
-)
-
-# 4. Post-Bridge Monthly Spend
-post_bridge_monthly_withdrawal = st.sidebar.slider(
-    "Post-Bridge Monthly Withdrawal ($)",
-    min_value=0,
-    max_value=25_000,
-    value=4_000,
-    step=250,
-    help=(
-        "The nominal monthly dollar amount you plan to withdraw after the bridge period has ended "
-        "(e.g., once other stable retirement incomes begin)."
-    ),
-)
-
-st.sidebar.markdown("---")
-st.sidebar.markdown("## 📊 Macroeconomic Parameters")
-
-# 5. Simulation Mode
-simulation_mode = st.sidebar.selectbox(
-    "Simulation Mode",
-    options=["stochastic", "historical_bootstrap"],
-    index=0,
-    format_func=lambda x: "Monte Carlo Stochastic" if x == "stochastic" else "Historical Bootstrap",
-    help=(
-        "Monte Carlo Stochastic: Generates random futures using lognormal stock growth assumptions.\n\n"
-        "Historical Bootstrap: Re-samples directly from historical U.S. stock (S&P 500) and bond yields (10-Yr Treasury) since 1871."
-    ),
-)
-
-# Conditionally display inputs based on mode
-if simulation_mode == "stochastic":
-    # 6. Mean return
-    mean_return_annual = st.sidebar.slider(
-        "Expected Annual Portfolio Return (%)",
-        min_value=-5.0,
-        max_value=15.0,
-        value=7.0,
-        step=0.25,
-        format="%.2f",
-        help="The expected long-term average annual rate of portfolio growth (arithmetic nominal mean).",
-    ) / 100.0
-
-    # 7. Volatility
-    volatility_annual = st.sidebar.slider(
-        "Expected Annual Portfolio Volatility (%)",
-        min_value=0.0,
-        max_value=30.0,
-        value=12.0,
-        step=0.5,
-        format="%.1f",
-        help=(
-            "The expected annual fluctuation (risk) of portfolio returns. Higher volatility represents "
-            "greater Sequence of Returns Risk (SORR), which can lead to early depletion even if average returns are good."
-        ),
-    ) / 100.0
-
-    # 8. Inflation
-    inflation_annual = st.sidebar.slider(
-        "Expected Annual Inflation (%)",
-        min_value=0.0,
-        max_value=15.0,
-        value=3.0,
-        step=0.25,
-        format="%.2f",
-        help="The expected long-term average annual increase in prices.",
-    ) / 100.0
-else:
-    # Set defaults for bootstrap mode
-    mean_return_annual = 0.0
-    volatility_annual = 0.0
-    inflation_annual = 0.0
-    st.sidebar.info(
-        "💡 **Historical Bootstrap** utilizes actual Shiller S&P 500 total returns, CPI inflation index changes, "
-        "and 10-Year Treasury yield sequences directly. Stated parameters are derived from the historical regime."
-    )
-
-# 9. Simulation Duration
 simulation_duration_months = st.sidebar.slider(
     "Simulation Duration (Months)",
     min_value=60,
@@ -285,7 +249,124 @@ simulation_duration_months = st.sidebar.slider(
     help="The total length of the stress test. Ranges from 5 years (60 months) to 30 years (360 months).",
 )
 
-# 10. Advanced Settings
+bridge_duration_months = st.sidebar.slider(
+    "Bridge Duration (Months)",
+    min_value=0,
+    max_value=min(120, simulation_duration_months),
+    value=min(60, simulation_duration_months),
+    step=6,
+    help=(
+        "The early retirement phase (e.g. before pension, annuities, or Social Security kicks in). "
+        "This is typically a high-withdrawal bridge phase."
+    ),
+)
+
+bridge_monthly_withdrawal = st.sidebar.slider(
+    "Bridge Monthly Withdrawal ($)",
+    min_value=0,
+    max_value=25_000,
+    value=6_000,
+    step=250,
+    help="The real monthly dollar amount (today's purchasing power) withdrawn during the bridge period.",
+)
+
+post_bridge_monthly_withdrawal = st.sidebar.slider(
+    "Post-Bridge Monthly Withdrawal ($)",
+    min_value=0,
+    max_value=25_000,
+    value=4_000,
+    step=250,
+    help=(
+        "The real monthly dollar amount (today's purchasing power) withdrawn after the bridge period ends "
+        "(e.g., once other stable retirement incomes begin)."
+    ),
+)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("## 📊 Macroeconomic Parameters")
+
+selected_mode = st.sidebar.selectbox(
+    "Simulation Mode",
+    options=["stochastic", "historical_bootstrap"],
+    index=0,
+    format_func=lambda x: "Monte Carlo Stochastic" if x == "stochastic" else "Historical Bootstrap",
+    help=(
+        "Monte Carlo Stochastic: Generates random futures using lognormal stock growth assumptions deflated by inflation.\n\n"
+        "Historical Bootstrap: Re-samples paired S&P 500 total returns, 10-Yr Treasury yields, and CPI inflation since 1871."
+    ),
+)
+simulation_mode: Literal["stochastic", "historical_bootstrap"] = (
+    "historical_bootstrap" if selected_mode == "historical_bootstrap" else "stochastic"
+)
+
+if simulation_mode == "stochastic":
+    mean_return_annual = (
+        st.sidebar.slider(
+            "Expected Annual Portfolio Return (%)",
+            min_value=-5.0,
+            max_value=15.0,
+            value=7.0,
+            step=0.25,
+            format="%.2f",
+            help="The expected long-term average annual rate of portfolio growth (arithmetic nominal mean).",
+        )
+        / 100.0
+    )
+
+    volatility_annual = (
+        st.sidebar.slider(
+            "Expected Annual Portfolio Volatility (%)",
+            min_value=0.0,
+            max_value=30.0,
+            value=12.0,
+            step=0.5,
+            format="%.1f",
+            help=(
+                "The expected annual fluctuation (risk) of portfolio returns. Higher volatility represents "
+                "greater Sequence of Returns Risk (SORR), which can lead to early depletion even if average returns are good."
+            ),
+        )
+        / 100.0
+    )
+
+    inflation_annual = (
+        st.sidebar.slider(
+            "Expected Annual Inflation (%)",
+            min_value=0.0,
+            max_value=15.0,
+            value=3.0,
+            step=0.25,
+            format="%.2f",
+            help="The expected annual inflation rate used to deflate nominal returns into real purchasing power.",
+        )
+        / 100.0
+    )
+    equity_weight = 0.60
+else:
+    equity_weight = (
+        st.sidebar.slider(
+            "Equity Allocation (% S&P 500)",
+            min_value=0,
+            max_value=100,
+            value=60,
+            step=5,
+            help=(
+                "Percentage allocated to S&P 500 equities in Historical Bootstrap mode. "
+                "The remainder is allocated to 10-Year U.S. Treasury yields, deflated by historical CPI."
+            ),
+        )
+        / 100.0
+    )
+    mean_return_annual, volatility_annual, inflation_annual = compute_historical_regime_stats(
+        hist_df, equity_weight=equity_weight
+    )
+    st.sidebar.info(
+        f"💡 **Historical Bootstrap ({equity_weight * 100:.0f}% Equity / {(1 - equity_weight) * 100:.0f}% Bond)** "
+        f"samples paired Shiller S&P 500 returns, 10-Yr Treasury yields, and CPI inflation directly "
+        f"(empirical annual mean {mean_return_annual * 100:.2f}%, vol {volatility_annual * 100:.1f}%, "
+        f"CPI {inflation_annual * 100:.2f}%)."
+    )
+
 with st.sidebar.expander("🛠️ Advanced Settings"):
     num_paths = st.slider(
         "Number of Paths",
@@ -295,28 +376,29 @@ with st.sidebar.expander("🛠️ Advanced Settings"):
         step=1_000,
         help="The number of simulated portfolio lifetimes. 10,000 paths provides stable probability convergence.",
     )
-    seed = st.number_input(
-        "Random Seed",
-        min_value=1,
-        value=42,
-        step=1,
-        help="Seed for the random number generator. Lock this to compare scenarios deterministically.",
+    seed = int(
+        st.number_input(
+            "Random Seed",
+            min_value=1,
+            value=42,
+            step=1,
+            help="Seed for the random number generator. Lock this to compare scenarios deterministically.",
+        )
     )
-    
-    # Fetch available Ollama models dynamically
+
     available_models = get_ollama_models()
     if available_models:
         selected_model = st.selectbox(
             "AI Analyst Model",
             options=available_models,
             index=0,
-            help="Select the local Ollama model to use for narrative scenario and chat."
+            help="Select the local Ollama model to use for narrative scenario and chat.",
         )
     else:
         selected_model = st.text_input(
             "AI Analyst Model",
             value="llama3",
-            help="Ollama connection failed or no models found. Manually enter model name."
+            help="Ollama connection failed or no models found. Manually enter model name.",
         )
         st.warning("⚠️ No local Ollama models detected. Ensure Ollama is running.")
 
@@ -336,6 +418,7 @@ config = SimulationConfig(
     inflation_annual=inflation_annual,
     seed=seed,
     num_paths=num_paths,
+    equity_weight=equity_weight,
 )
 
 with st.spinner("Calculating simulation paths..."):
@@ -345,15 +428,16 @@ with st.spinner("Calculating simulation paths..."):
 # ==========================================
 # SUMMARY METRICS DISPLAY
 # ==========================================
-st.subheader("🏁 Stress Test Results")
+st.subheader("🏁 Stress Test Results (Real Dollars)")
 m_col1, m_col2, m_col3, m_col4, m_col5 = st.columns(5)
 
-# Format outputs
 success_str = f"{results.success_probability * 100:.1f} %"
 median_str = f"${results.median_ending_balance:,.0f}"
 p10_str = f"${results.percentile_10th_ending_balance:,.0f}"
 p90_str = f"${results.percentile_90th_ending_balance:,.0f}"
-failure_month_str = f"Month {results.average_failure_month:.1f}" if results.average_failure_month > 0 else "N/A"
+failure_month_str = (
+    f"Month {results.average_failure_month:.1f}" if results.average_failure_month > 0 else "N/A"
+)
 
 with m_col1:
     st.markdown(
@@ -410,19 +494,20 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 
 # ==========================================
-# MAIN INTERFACE TABS
+# SIMULATION PATHS VISUALIZATION
 # ==========================================
-tab1, tab2 = st.tabs(["📉 Simulation Paths", "🤖 AI Scenario Analyst"])
-
-# Setup payload for LLM Context
 regime = classify_scenario(mean_return_annual, volatility_annual, inflation_annual)
-stats_payload = {
+stats_payload: dict[str, Any] = {
     "starting_principal": starting_principal,
     "bridge_duration_months": bridge_duration_months,
     "bridge_monthly_withdrawal": bridge_monthly_withdrawal,
     "post_bridge_monthly_withdrawal": post_bridge_monthly_withdrawal,
     "simulation_duration_months": simulation_duration_months,
     "simulation_mode": simulation_mode,
+    "mean_return_annual": round(mean_return_annual, 6),
+    "volatility_annual": round(volatility_annual, 6),
+    "inflation_annual": round(inflation_annual, 6),
+    "equity_weight": equity_weight,
     "success_probability": results.success_probability,
     "median_ending_balance": results.median_ending_balance,
     "percentile_10th_ending_balance": results.percentile_10th_ending_balance,
@@ -431,153 +516,132 @@ stats_payload = {
     "regime_classification": regime,
 }
 
-with tab1:
-    st.subheader("Portfolio Value Over Time (100 Sample Paths)")
-    
-    # 1. Transform monthly path dictionary to Pandas DataFrame
-    paths_df = pd.DataFrame(results.monthly_paths)
-    
-    # 2. Map path failure status (Failure if ending balance is $0)
-    num_paths_drawn = len(results.monthly_paths) - 1
-    path_statuses = {}
-    for i in range(num_paths_drawn):
-        path_key = f"path_{i}"
-        path_statuses[path_key] = "Failed" if results.monthly_paths[path_key][-1] == 0.0 else "Success"
-        
-    # 3. Melt to long format for Altair plotting
-    long_df = paths_df.melt(id_vars=["month"], var_name="path_id", value_name="balance")
-    long_df["status"] = long_df["path_id"].map(path_statuses)
+st.subheader("📉 Real Portfolio Value Over Time (100 Sample Paths)")
 
-    # 4. Draw Altair chart
-    chart = (
-        alt.Chart(long_df)
-        .mark_line(opacity=0.45, strokeWidth=1.5)
-        .encode(
-            x=alt.X("month:Q", title="Month"),
-            y=alt.Y("balance:Q", title="Portfolio Balance ($)"),
-            detail="path_id:N",
-            color=alt.Color(
-                "status:N",
-                scale=alt.Scale(domain=["Success", "Failed"], range=["#3b82f6", "#ef4444"]),
-                legend=alt.Legend(title="Path Status"),
-            ),
-        )
-        .properties(height=450)
-        .interactive()
+# Build long-form DataFrame purely in Polars
+paths_pl = pl.DataFrame(results.monthly_paths)
+path_cols = [col for col in paths_pl.columns if col != "month"]
+path_statuses = {
+    col: "Failed" if results.monthly_paths[col][-1] == 0.0 else "Success"
+    for col in path_cols
+}
+long_pl = paths_pl.unpivot(
+    index="month", variable_name="path_id", value_name="balance"
+).with_columns(
+    pl.col("path_id").replace_strict(path_statuses).alias("status")
+)
+
+chart = (
+    alt.Chart(long_pl)
+    .mark_line(opacity=0.45, strokeWidth=1.5)
+    .encode(
+        x=alt.X("month:Q", title="Month"),
+        y=alt.Y("balance:Q", title="Real Portfolio Balance ($)"),
+        detail="path_id:N",
+        color=alt.Color(
+            "status:N",
+            scale=alt.Scale(domain=["Success", "Failed"], range=["#3b82f6", "#ef4444"]),
+            legend=alt.Legend(title="Path Status"),
+        ),
     )
-    
-    st.altair_chart(chart, use_container_width=True)
+    .properties(height=420)
+    .interactive()
+)
 
-    with st.expander("💡 Understanding the Math"):
-        st.markdown(
-            """
-            This simulator runs **vectorized, in-memory simulations** using Polars. 
-            For each month $t$ and path:
-            1. **Withdrawal ($W_t$):** We deduct $W_{\\text{bridge}}$ if $t \\le D_{\\text{bridge}}$, else we deduct $W_{\\text{post}}$ from the start-of-month balance.
-            2. **Growth ($1+R_t$):** The remaining balance is compounded by the random/historical return $R_t$.
-            3. **Vectorized Loop:** $S_t = \\max(0, (S_{t-1} - W_t) \\times (1 + R_t))$
-            """
-        )
+st.altair_chart(chart, width="stretch")
 
-with tab2:
-    st.subheader("Local LLM Scenario Narrative")
-    st.info(f"📋 **Deterministic Regime Classification:** {regime}")
-    
-    # Run Baseline Analysis Button
-    if st.button("🚀 Run AI Scenario Analysis", key="run_analysis"):
-        st.markdown("### Baseline Narrative Analysis")
-        
-        # Set up placeholders for async streaming display
-        thought_expander = st.expander("💭 Chain of Thought (CoT)", expanded=False)
-        reflection_expander = st.expander("🤔 Self-Reflection (SR)", expanded=False)
-        response_container = st.container()
-        
-        thought_placeholder = thought_expander.empty()
-        reflection_placeholder = reflection_expander.empty()
-        response_placeholder = response_container.empty()
-        
-        thought_text = ""
-        reflection_text = ""
-        response_text = ""
-        
-        # Define baseline analysis prompt
-        baseline_prompt = (
-            "Explain what the chosen simulation scenario entails in plain English. "
-            "Then, provide a qualitative explanation of the statistical realities calculated by the Polars engine "
-            "(the worst, best, and most probable scenarios) and evaluate the vulnerability of the decumulation bridge."
+with st.expander("💡 Understanding the Math"):
+    st.markdown(
+        """
+        This simulator runs **vectorized, in-memory real-dollar simulations** using Polars.
+        For each month $t$ and path:
+        1. **Withdrawal ($W_t$):** Deduct $W_{\\text{bridge}}$ if $t \\le D_{\\text{bridge}}$, else $W_{\\text{post}}$ (in today's real dollars).
+        2. **Real Return ($R_{\\text{real}, t}$):** Nominal return $R_{\\text{nom}, t}$ is deflated by monthly inflation/CPI $\\pi_t$: $R_{\\text{real}, t} = (1 + R_{\\text{nom}, t}) / (1 + \\pi_t) - 1$.
+        3. **Vectorized Loop:** $S_t = \\max\\bigl(0, (S_{t-1} - W_t) \\times (1 + R_{\\text{real}, t})\\bigr)$.
+        """
+    )
+
+# ==========================================
+# AI SCENARIO ANALYST & CHAT FRAME
+# ==========================================
+st.markdown("---")
+st.subheader("🤖 AI Scenario Analyst")
+st.info(
+    f"📋 **Deterministic Regime Classification:** {regime} · **Active Model:** `{selected_model}`"
+)
+
+if st.button("🚀 Run AI Scenario Analysis", key="run_analysis"):
+    baseline_prompt = (
+        "Explain what the chosen simulation scenario entails in plain English. "
+        "Then, provide a qualitative explanation of the statistical realities calculated by the Polars engine "
+        "(the worst, best, and most probable scenarios) and evaluate the vulnerability of the decumulation bridge."
+    )
+    ans_text, t_text, r_text = _render_analysis_stream(
+        baseline_prompt, stats_payload, model=selected_model
+    )
+    st.session_state["baseline_analysis"] = {
+        "content": ans_text,
+        "thought": t_text,
+        "reflection": r_text,
+    }
+elif st.session_state.get("baseline_analysis"):
+    baseline = st.session_state["baseline_analysis"]
+    if baseline.get("thought"):
+        with st.expander("💭 Chain of Thought (CoT)", expanded=False):
+            st.markdown(baseline["thought"])
+    if baseline.get("reflection"):
+        with st.expander("🤔 Self-Reflection (SR)", expanded=False):
+            st.markdown(baseline["reflection"])
+    st.markdown(baseline["content"])
+
+st.markdown("---")
+st.subheader("💬 Chat with LLM Analyst")
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+chat_frame = st.container(border=True)
+with chat_frame:
+    if not st.session_state.messages:
+        st.caption(
+            "Ask a question below about the chart, metrics, or withdrawal strategy "
+            "(conversation memory is kept strictly in RAM)."
         )
-        
-        # Stream from orchestrator
-        for chunk in generate_analysis_stream(baseline_prompt, stats_payload, model=selected_model):
-            if chunk["type"] == "thought":
-                thought_text += chunk["content"]
-                thought_placeholder.markdown(thought_text)
-            elif chunk["type"] == "reflection":
-                reflection_text += chunk["content"]
-                reflection_placeholder.markdown(reflection_text)
-            elif chunk["type"] == "response":
-                response_text += chunk["content"]
-                response_placeholder.markdown(response_text)
-            elif chunk["type"] == "sub_question":
-                st.markdown(f"**❓ Sub-Question:** {chunk['content']}")
-                
-    st.markdown("---")
-    st.subheader("💬 Chat with LLM Analyst")
-    
-    # Initialize chat history in RAM session_state
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-        
-    # Display chat messages from history on app rerun
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
-            if "thought" in message and message["thought"]:
+            if message.get("thought"):
                 with st.expander("💭 Thought process"):
                     st.markdown(message["thought"])
-            if "reflection" in message and message["reflection"]:
+            if message.get("reflection"):
                 with st.expander("🤔 Self-reflection"):
                     st.markdown(message["reflection"])
 
-    # React to user input
-    if chat_prompt := st.chat_input("Ask a question about this scenario..."):
-        # Display user message in chat message container
+# Top-level chat_input stays pinned at the bottom of the viewport
+if chat_prompt := st.chat_input("Ask a question about this scenario..."):
+    prior_history: list[dict[str, str]] = []
+    baseline_saved = st.session_state.get("baseline_analysis")
+    if isinstance(baseline_saved, dict) and baseline_saved.get("content"):
+        prior_history.append({"role": "assistant", "content": str(baseline_saved["content"])})
+    prior_history.extend(st.session_state.messages)
+
+    with chat_frame:
         with st.chat_message("user"):
             st.markdown(chat_prompt)
-        # Add user message to chat history
         st.session_state.messages.append({"role": "user", "content": chat_prompt})
-        
-        # Display assistant response in chat message container
+
         with st.chat_message("assistant"):
-            thought_exp = st.expander("💭 Chain of Thought (CoT)", expanded=False)
-            reflection_exp = st.expander("🤔 Self-Reflection (SR)", expanded=False)
-            resp_cont = st.container()
-            
-            thought_p = thought_exp.empty()
-            reflection_p = reflection_exp.empty()
-            resp_p = resp_cont.empty()
-            
-            t_text = ""
-            r_text = ""
-            ans_text = ""
-            
-            for chunk in generate_analysis_stream(chat_prompt, stats_payload, model=selected_model):
-                if chunk["type"] == "thought":
-                    t_text += chunk["content"]
-                    thought_p.markdown(t_text)
-                elif chunk["type"] == "reflection":
-                    r_text += chunk["content"]
-                    reflection_p.markdown(r_text)
-                elif chunk["type"] == "response":
-                    ans_text += chunk["content"]
-                    resp_p.markdown(ans_text)
-                elif chunk["type"] == "sub_question":
-                    st.markdown(f"**❓ Sub-Question:** {chunk['content']}")
-                    
-            # Add assistant response to chat history
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": ans_text,
-                "thought": t_text,
-                "reflection": r_text,
-            })
+            ans_text, t_text, r_text = _render_analysis_stream(
+                chat_prompt,
+                stats_payload,
+                model=selected_model,
+                chat_history=prior_history,
+            )
+            st.session_state.messages.append(
+                {
+                    "role": "assistant",
+                    "content": ans_text,
+                    "thought": t_text,
+                    "reflection": r_text,
+                }
+            )
