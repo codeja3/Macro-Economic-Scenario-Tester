@@ -117,24 +117,25 @@ def test_generate_analysis_stream_long_query() -> None:
     long_query = " ".join(["word"] * 55) + "?"
     
     # Side effect: first call returns decomposition, next two return stream
-    def post_side_effect(url, json, **kwargs):
+    def post_side_effect(url: str, **kwargs: object) -> MagicMock:
+        payload = kwargs.get("json", {})
+        assert isinstance(payload, dict)
         # Check if this is a decomposition request (stream is False)
-        if json.get("stream") is False:
+        if payload.get("stream") is False:
             r = MagicMock()
             # We return a list containing an empty line, a digit dot list item, and a bullet list item
             r.json.return_value = {
                 "response": "\n1. Sub-question 1?\n\n* Sub-question 2?\n"
             }
             return r
-        else:
-            # streaming response
-            r = MagicMock()
-            r.iter_lines.return_value = [
-                json.dumps({"response": c, "done": False}).encode("utf-8")
-                for c in ["<thought>", "think", "</thought>", "<response>", "ans", "</response>"]
-            ]
-            r.__enter__.return_value = r
-            return r
+        # streaming response
+        r = MagicMock()
+        r.iter_lines.return_value = [
+            json.dumps({"response": c, "done": False}).encode("utf-8")
+            for c in ["<thought>", "think", "</thought>", "<response>", "ans", "</response>"]
+        ]
+        r.__enter__.return_value = r
+        return r
 
     stats = {"success_probability": 0.8}
     
@@ -145,11 +146,13 @@ def test_generate_analysis_stream_long_query() -> None:
         # Verify it called requests.post multiple times (1 for decomp, 2 for sub-questions)
         assert mock_post.call_count == 3
         
-        # Verify that sub-question markers were yielded
+        # Verify that sub-question markers and streamed responses were yielded
         sub_questions = [r["content"] for r in results if r["type"] == "sub_question"]
         assert len(sub_questions) == 2
         assert "Sub-question 1?" in sub_questions[0]
         assert "Sub-question 2?" in sub_questions[1]
+        responses = "".join(r["content"] for r in results if r["type"] == "response")
+        assert responses == "ansans"
 
 
 def test_generate_analysis_stream_fallback() -> None:
@@ -190,7 +193,9 @@ def test_generate_analysis_stream_connection_error() -> None:
 
 def test_decompose_query_failure() -> None:
     """Verifies that if decomposition fails, it falls back to the original query."""
-    with patch("requests.post", side_effect=Exception("Ollama down")):
+    with patch(
+        "requests.post", side_effect=requests.exceptions.ConnectionError("Ollama down")
+    ):
         questions = decompose_query("Some very long prompt that exceeds fifty words " * 10)
         assert len(questions) == 1
         assert "Some very long prompt" in questions[0]
@@ -240,3 +245,70 @@ def test_parse_tokens_empty_tags_and_closing_opening_boundary() -> None:
 
     empty_stream = ["<thought></thought><reflection></reflection><response></response>"]
     assert list(parse_tokens(iter(empty_stream))) == []
+
+
+def test_stream_cot_sr_closes_http_response_and_handles_midstream_error() -> None:
+    """Verifies streaming responses use context manager and recover from mid-stream errors."""
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value = mock_resp
+
+    def failing_iter_lines():
+        yield json.dumps({"response": "<response>Partial ", "done": False}).encode("utf-8")
+        raise requests.exceptions.ChunkedEncodingError("connection reset mid-stream")
+
+    mock_resp.iter_lines.side_effect = failing_iter_lines
+
+    with patch("requests.post", return_value=mock_resp):
+        chunks = list(generate_analysis_stream("Check bridge", {"success_probability": 0.9}))
+
+    mock_resp.__enter__.assert_called_once()
+    mock_resp.__exit__.assert_called_once()
+    combined = "".join(c["content"] for c in chunks if c["type"] == "response")
+    assert "Partial" in combined
+    assert "interrupted" in combined.lower() or "error" in combined.lower()
+
+
+def test_decompose_query_strict_list_parsing() -> None:
+    """Verifies decompose_query strips N) prefixes, skips blanks, and ignores numeric prose."""
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "response": "1) First question?\n2) Second question?\n3. \n- \n* Third question?\n"
+    }
+    with patch("requests.post", return_value=mock_resp):
+        qs = decompose_query("original")
+    assert qs == ["First question?", "Second question?", "Third question?"]
+
+    mock_prose = MagicMock()
+    mock_prose.json.return_value = {"response": "2026 inflation outlook is uncertain."}
+    with patch("requests.post", return_value=mock_prose):
+        qs_prose = decompose_query("original query")
+    assert qs_prose == ["original query"]
+
+
+def test_generate_analysis_stream_forwards_chat_history() -> None:
+    """Verifies prior RAM chat history is included in the Ollama prompt."""
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.iter_lines.return_value = [
+        json.dumps({"response": "<response>Updated answer.</response>", "done": False}).encode(
+            "utf-8"
+        )
+    ]
+    history = [
+        {"role": "user", "content": "Is a 5-year bridge safe?"},
+        {"role": "assistant", "content": "It has an 85% success rate."},
+    ]
+
+    with patch("requests.post", return_value=mock_resp) as mock_post:
+        chunks = list(
+            generate_analysis_stream(
+                prompt="What if I extend it by 2 years?",
+                stats={"success_probability": 0.85},
+                chat_history=history,
+            )
+        )
+
+    assert "Updated answer." in "".join(c["content"] for c in chunks if c["type"] == "response")
+    sent_prompt = mock_post.call_args.kwargs["json"]["prompt"]
+    assert "Is a 5-year bridge safe?" in sent_prompt
+    assert "It has an 85% success rate." in sent_prompt

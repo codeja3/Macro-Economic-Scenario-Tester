@@ -9,9 +9,16 @@ This module implements the cognitive architecture reasoning loop, including:
 
 from collections.abc import Generator, Iterator
 import json
+import os
+import re
 from typing import Any
 
+from loguru import logger
 import requests
+
+OLLAMA_BASE_URL = os.getenv("MEST_OLLAMA_URL", "http://localhost:11434")
+
+_LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+(.+)$")
 
 _TAG_TRANSITIONS: dict[str, str] = {
     "<thought>": "thought",
@@ -49,30 +56,24 @@ def decompose_query(query: str, model: str = "llama3") -> list[str]:
     }
 
     try:
-        response = requests.post("http://localhost:11434/api/generate", json=payload, timeout=180)
+        response = requests.post(
+            f"{OLLAMA_BASE_URL}/api/generate", json=payload, timeout=180
+        )
         response.raise_for_status()
         data = response.json()
-        response_text = data.get("response", "")
-    except Exception:
-        # Fallback to the original query if Ollama call fails
+        response_text = str(data.get("response", ""))
+    except (requests.RequestException, ValueError) as err:
+        logger.warning("Ollama query decomposition failed; falling back to original query: {}", err)
         return [query]
 
-    # Parse numbered list of sub-questions
-    sub_questions = []
-    for line in response_text.split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        # Check if line starts with a digit followed by a dot or is a list item
-        if line[0].isdigit() or line.startswith("-") or line.startswith("*"):
-            # Try splitting by dot for numbered list
-            parts = line.split(".", 1)
-            if len(parts) > 1 and parts[0].strip().isdigit():
-                sub_questions.append(parts[1].strip())
-            else:
-                sub_questions.append(line.lstrip("-* ").strip())
+    sub_questions: list[str] = []
+    for raw_line in response_text.splitlines():
+        match = _LIST_ITEM_RE.match(raw_line)
+        if match:
+            cleaned = match.group(1).strip()
+            if cleaned:
+                sub_questions.append(cleaned)
 
-    # Fallback to original query if parser fails to find sub-questions
     return sub_questions if sub_questions else [query]
 
 
@@ -120,13 +121,34 @@ def parse_tokens(response_stream: Iterator[str]) -> Generator[dict[str, str], No
         yield {"type": state, "content": buffer}
 
 
-def stream_cot_sr(prompt: str, stats: dict[str, Any], model: str = "llama3") -> Generator[dict[str, str], None, None]:
+def _format_chat_history(chat_history: list[dict[str, str]] | None) -> str:
+    """Formats recent RAM-only conversation history into a prompt section."""
+    if not chat_history:
+        return ""
+    lines: list[str] = []
+    for msg in chat_history[-10:]:
+        role = msg.get("role", "user").capitalize()
+        content = msg.get("content", "").strip()
+        if content:
+            lines.append(f"{role}: {content}")
+    if not lines:
+        return ""
+    return "Conversation History:\n" + "\n".join(lines) + "\n\n"
+
+
+def stream_cot_sr(
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    chat_history: list[dict[str, str]] | None = None,
+) -> Generator[dict[str, str], None, None]:
     """Sends prompt and stats to Ollama and yields parsed thought/reflection/response tokens.
 
     Args:
         prompt: The specific sub-question or user query.
         stats: Dictionary of simulation result metrics.
         model: Local Ollama model name.
+        chat_history: Optional prior conversation turns (RAM-only session context).
 
     Yields:
         Structured chunks with "type" and "content".
@@ -148,8 +170,10 @@ def stream_cot_sr(prompt: str, stats: dict[str, Any], model: str = "llama3") -> 
         "<response>Final plain-English findings...</response>"
     )
 
+    history_block = _format_chat_history(chat_history)
     user_prompt = (
         f"Simulation Stats:\n{json.dumps(stats, indent=2)}\n\n"
+        f"{history_block}"
         f"User Question: {prompt}"
     )
 
@@ -159,46 +183,65 @@ def stream_cot_sr(prompt: str, stats: dict[str, Any], model: str = "llama3") -> 
         "stream": True,
     }
 
+    stream_interrupted: list[str] = []
+
     try:
-        response = requests.post("http://localhost:11434/api/generate", json=payload, stream=True, timeout=180)
-        response.raise_for_status()
-    except Exception as e:
-        # Graceful fallback: yield error message as response content
-        yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {e}"}
+        with requests.post(
+            f"{OLLAMA_BASE_URL}/api/generate", json=payload, stream=True, timeout=180
+        ) as response:
+            response.raise_for_status()
+
+            def raw_token_generator() -> Generator[str, None, None]:
+                try:
+                    for line in response.iter_lines():
+                        if not line:
+                            continue
+                        try:
+                            chunk = json.loads(line.decode("utf-8"))
+                        except (json.JSONDecodeError, UnicodeDecodeError) as parse_err:
+                            logger.warning("Skipping malformed Ollama stream chunk: {}", parse_err)
+                            continue
+                        yield str(chunk.get("response", ""))
+                except requests.RequestException as stream_err:
+                    logger.error("Ollama stream interrupted mid-response: {}", stream_err)
+                    stream_interrupted.append(str(stream_err))
+
+            yield from parse_tokens(raw_token_generator())
+    except requests.RequestException as err:
+        logger.error("Failed to connect to local Ollama instance: {}", err)
+        yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {err}"}
         return
 
-    # Inner generator yielding raw strings
-    def raw_token_generator() -> Generator[str, None, None]:
-        for line in response.iter_lines():
-            if line:
-                try:
-                    chunk = json.loads(line.decode("utf-8"))
-                    yield chunk.get("response", "")
-                except Exception:
-                    continue
-
-    # Pipe raw strings through token tag parser
-    yield from parse_tokens(raw_token_generator())
+    if stream_interrupted:
+        yield {
+            "type": "response",
+            "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_interrupted[0]}]",
+        }
 
 
-def generate_analysis_stream(prompt: str, stats: dict[str, Any], model: str = "llama3") -> Generator[dict[str, str], None, None]:
+def generate_analysis_stream(
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    chat_history: list[dict[str, str]] | None = None,
+) -> Generator[dict[str, str], None, None]:
     """Main orchestrator entry point. Streams analysis for both short and long queries.
 
     Args:
         prompt: The user query string.
         stats: Dictionary of simulation result metrics.
         model: Local Ollama model name.
+        chat_history: Optional prior conversation turns (RAM-only session context).
 
     Yields:
         Structured chunks containing type (sub_question, thought, reflection, response)
         and content.
     """
-    # Token check: Decompose if query is > 50 tokens (words)
     tokens = prompt.split()
     if len(tokens) > 50:
         sub_questions = decompose_query(prompt, model=model)
         for sq in sub_questions:
             yield {"type": "sub_question", "content": sq}
-            yield from stream_cot_sr(sq, stats, model=model)
+            yield from stream_cot_sr(sq, stats, model=model, chat_history=chat_history)
     else:
-        yield from stream_cot_sr(prompt, stats, model=model)
+        yield from stream_cot_sr(prompt, stats, model=model, chat_history=chat_history)
