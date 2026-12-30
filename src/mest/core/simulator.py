@@ -27,6 +27,7 @@ class SimulationConfig:
     inflation_annual: float                    # Used in stochastic mode
     seed: int = 42
     num_paths: int = 10000
+    equity_weight: float = 0.60
 
     def __post_init__(self) -> None:
         """Validates configuration invariants immediately on construction."""
@@ -37,6 +38,7 @@ class SimulationConfig:
             "mean_return_annual": self.mean_return_annual,
             "volatility_annual": self.volatility_annual,
             "inflation_annual": self.inflation_annual,
+            "equity_weight": self.equity_weight,
         }
         for name, val in float_fields.items():
             if not math.isfinite(val):
@@ -65,6 +67,8 @@ class SimulationConfig:
             raise ValueError("Mean annual return must be > -1.0.")
         if self.inflation_annual <= -1.0:
             raise ValueError("Annual inflation must be > -1.0.")
+        if self.equity_weight < 0.0 or self.equity_weight > 1.0:
+            raise ValueError("Equity weight must be between 0.0 and 1.0.")
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,73 @@ class SimulationResults:
     percentile_90th_ending_balance: float       # Best 10% outcome
     average_failure_month: float                # Average month at which balance hit 0 (for failed paths only)
     monthly_paths: dict[str, list[float]]       # Polars representation of paths (for UI rendering)
+
+
+def _validate_historical_df(historical_df: pl.DataFrame) -> None:
+    """Validates historical DataFrame schema, completeness, and numeric bounds.
+
+    Args:
+        historical_df: Historical regimes Polars DataFrame.
+
+    Raises:
+        ValueError: If required columns are missing, frame is empty, or values
+            contain nulls, non-finite numbers, or entries <= -1.0.
+    """
+    required_cols = {"sp500_tr_return", "cpi_index", "treasury_10yr_yield"}
+    missing = required_cols - set(historical_df.columns)
+    if missing:
+        raise ValueError(f"Historical data is missing required columns: {missing}")
+
+    if historical_df.height == 0:
+        raise ValueError("Historical data DataFrame must not be empty.")
+
+    for col in ("sp500_tr_return", "cpi_index", "treasury_10yr_yield"):
+        series = historical_df[col]
+        if series.null_count() > 0:
+            raise ValueError(f"Historical data column '{col}' contains null values.")
+        if not bool(series.is_finite().all()):
+            raise ValueError(
+                f"Historical data column '{col}' contains non-finite values."
+            )
+        if not bool((series > -1.0).all()):
+            raise ValueError(
+                f"Historical data column '{col}' must contain values > -1.0."
+            )
+
+
+def compute_historical_regime_stats(
+    historical_df: pl.DataFrame, equity_weight: float = 0.60
+) -> tuple[float, float, float]:
+    """Computes empirical annualized return, volatility, and inflation from historical data.
+
+    Args:
+        historical_df: Validated Polars DataFrame with S&P 500, CPI, and Treasury data.
+        equity_weight: Portfolio allocation weight to S&P 500 equities (0.0 to 1.0).
+
+    Returns:
+        Tuple of (annualized_mean_return, annualized_volatility, annualized_inflation).
+
+    Raises:
+        ValueError: If equity_weight is invalid or historical_df fails validation.
+    """
+    if not math.isfinite(equity_weight) or equity_weight < 0.0 or equity_weight > 1.0:
+        raise ValueError("Equity weight must be between 0.0 and 1.0.")
+    _validate_historical_df(historical_df)
+
+    treasury_annual = historical_df["treasury_10yr_yield"].to_numpy()
+    treasury_monthly = (1.0 + treasury_annual) ** (1.0 / 12.0) - 1.0
+    sp500_monthly = historical_df["sp500_tr_return"].to_numpy()
+    cpi_monthly = historical_df["cpi_index"].to_numpy()
+
+    portfolio_monthly = equity_weight * sp500_monthly + (1.0 - equity_weight) * treasury_monthly
+    mean_monthly = float(np.mean(portfolio_monthly))
+    vol_monthly = float(np.std(portfolio_monthly, ddof=1)) if len(portfolio_monthly) > 1 else 0.0
+    cpi_mean_monthly = float(np.mean(cpi_monthly))
+
+    ann_return = (1.0 + mean_monthly) ** 12.0 - 1.0
+    ann_vol = vol_monthly * (12.0 ** 0.5)
+    ann_inflation = (1.0 + cpi_mean_monthly) ** 12.0 - 1.0
+    return ann_return, ann_vol, ann_inflation
 
 
 def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None = None) -> SimulationResults:
@@ -106,54 +177,41 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
 
     if config.simulation_mode == "stochastic":
         # Monthly return generation under lognormal assumptions matching arithmetic annual mean:
-        # E[prod_{t=1..12}(1 + R_t)] = 1 + mean_return_annual
+        # E[prod_{t=1..12}(1 + R_nom,t)] = 1 + mean_return_annual
         vol_monthly = config.volatility_annual / (12.0 ** 0.5)
         mean_monthly = (
             math.log1p(config.mean_return_annual) - 0.5 * config.volatility_annual ** 2
         ) / 12.0
 
-        # Draw log returns from normal distribution
+        # Draw nominal log returns and deflate by monthly inflation into real returns
         log_returns = rng.normal(loc=mean_monthly, scale=vol_monthly, size=(n, m))
-        returns = np.exp(log_returns) - 1.0
+        nominal_returns = np.exp(log_returns) - 1.0
+        inflation_monthly = (1.0 + config.inflation_annual) ** (1.0 / 12.0) - 1.0
+        returns = (1.0 + nominal_returns) / (1.0 + inflation_monthly) - 1.0
 
     elif config.simulation_mode == "historical_bootstrap":
         if historical_df is None:
             raise ValueError("Historical data DataFrame must be provided for historical_bootstrap mode.")
 
-        # Verify required columns are present in historical_df
-        required_cols = {"sp500_tr_return", "treasury_10yr_yield"}
-        missing = required_cols - set(historical_df.columns)
-        if missing:
-            raise ValueError(f"Historical data is missing required columns: {missing}")
-
-        if historical_df.height == 0:
-            raise ValueError("Historical data DataFrame must not be empty.")
-
-        for col in ("sp500_tr_return", "treasury_10yr_yield"):
-            series = historical_df[col]
-            if series.null_count() > 0:
-                raise ValueError(f"Historical data column '{col}' contains null values.")
-            if not bool(series.is_finite().all()):
-                raise ValueError(
-                    f"Historical data column '{col}' contains non-finite values."
-                )
-            if not bool((series > -1.0).all()):
-                raise ValueError(
-                    f"Historical data column '{col}' must contain values > -1.0."
-                )
+        _validate_historical_df(historical_df)
 
         # Compute monthly yield from annual 10-Yr Treasury yield:
         # y_monthly = (1 + y_annual) ** (1/12) - 1
         treasury_annual = historical_df["treasury_10yr_yield"].to_numpy()
         treasury_monthly = (1.0 + treasury_annual) ** (1.0 / 12.0) - 1.0
         sp500_monthly = historical_df["sp500_tr_return"].to_numpy()
+        cpi_monthly = historical_df["cpi_index"].to_numpy()
 
-        # Combine returns assuming a default 60% S&P 500 and 40% Treasury portfolio
-        combined_hist_returns = 0.60 * sp500_monthly + 0.40 * treasury_monthly
+        # Combine nominal returns using configured equity/bond weights and deflate by historical CPI
+        combined_nominal = (
+            config.equity_weight * sp500_monthly
+            + (1.0 - config.equity_weight) * treasury_monthly
+        )
+        combined_real_returns = (1.0 + combined_nominal) / (1.0 + cpi_monthly) - 1.0
 
-        # Sample from the historical returns with replacement
-        indices = rng.choice(len(combined_hist_returns), size=(n, m), replace=True)
-        returns = combined_hist_returns[indices]
+        # Sample paired real returns with replacement
+        indices = rng.choice(len(combined_real_returns), size=(n, m), replace=True)
+        returns = combined_real_returns[indices]
 
     else:
         raise ValueError(f"Unknown simulation mode: {config.simulation_mode}")

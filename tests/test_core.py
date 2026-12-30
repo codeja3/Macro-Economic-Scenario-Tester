@@ -518,3 +518,139 @@ def test_simulation_stochastic_unbiased_arithmetic_mean() -> None:
     res_vol = run_simulation(cfg_vol)
     expected_median = 100_000.0 * math.exp(5.0 * (math.log1p(0.15) - 0.5 * (0.15 ** 2)))
     assert res_vol.median_ending_balance == pytest.approx(expected_median, rel=0.015)
+
+
+def test_simulation_stochastic_inflation_real_deflation() -> None:
+    """Verifies inflation_annual deflates stochastic returns to real purchasing power."""
+    # When nominal return == inflation with 0 volatility and 0 withdrawals, real return is 0%.
+    cfg_flat = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.0,
+        inflation_annual=0.07,
+        num_paths=10,
+        seed=42,
+    )
+    res_flat = run_simulation(cfg_flat)
+    assert res_flat.median_ending_balance == pytest.approx(100_000.0, rel=1e-9)
+
+    # Higher inflation must strictly reduce real ending balance with positive withdrawals.
+    cfg_low_inf = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.00,
+        num_paths=500,
+        seed=42,
+    )
+    cfg_high_inf = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.08,
+        num_paths=500,
+        seed=42,
+    )
+    res_low = run_simulation(cfg_low_inf)
+    res_high = run_simulation(cfg_high_inf)
+    assert res_high.median_ending_balance < res_low.median_ending_balance
+    assert res_high.success_probability <= res_low.success_probability
+
+
+def test_simulation_bootstrap_cpi_deflation_and_equity_weight() -> None:
+    """Verifies historical bootstrap uses cpi_index deflation and configurable equity_weight."""
+    hist = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [0.02],
+            "cpi_index": [0.01],
+            "treasury_10yr_yield": [0.0],
+        }
+    )
+
+    cfg_100_eq = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+        seed=42,
+        equity_weight=1.0,
+    )
+    res_eq = run_simulation(cfg_100_eq, historical_df=hist)
+    assert res_eq.median_ending_balance == pytest.approx(
+        100_000.0 * ((1.02 / 1.01) ** 60), rel=1e-9
+    )
+
+    cfg_0_eq = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+        seed=42,
+        equity_weight=0.0,
+    )
+    res_bond = run_simulation(cfg_0_eq, historical_df=hist)
+    assert res_bond.median_ending_balance == pytest.approx(
+        100_000.0 * ((1.00 / 1.01) ** 60), rel=1e-9
+    )
+
+    # Invalid equity_weight rejected
+    for bad_w in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            SimulationConfig(
+                starting_principal=100_000.0,
+                bridge_duration_months=12,
+                bridge_monthly_withdrawal=0.0,
+                post_bridge_monthly_withdrawal=0.0,
+                simulation_duration_months=60,
+                simulation_mode="historical_bootstrap",
+                mean_return_annual=0.0,
+                volatility_annual=0.0,
+                inflation_annual=0.0,
+                equity_weight=bad_w,
+            )
+
+
+def test_compute_historical_regime_stats() -> None:
+    """Verifies empirical annualized return, volatility, and inflation calculation."""
+    from mest.core.simulator import compute_historical_regime_stats
+
+    hist = pl.DataFrame(
+        {
+            "date": ["2000-01-01", "2000-02-01", "2000-03-01", "2000-04-01"],
+            "sp500_tr_return": [0.01, -0.01, 0.02, 0.00],
+            "cpi_index": [0.002, 0.002, 0.002, 0.002],
+            "treasury_10yr_yield": [0.04, 0.04, 0.04, 0.04],
+        }
+    )
+    ann_ret, ann_vol, ann_inf = compute_historical_regime_stats(hist, equity_weight=0.60)
+    assert ann_ret > 0.0
+    assert ann_vol > 0.0
+    assert ann_inf == pytest.approx((1.002 ** 12) - 1.0, rel=1e-6)
