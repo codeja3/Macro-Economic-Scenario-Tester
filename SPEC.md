@@ -189,6 +189,8 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
   - Use Polars (not Pandas) for chart path unpivoting and `width="stretch"` on `st.altair_chart`.
   - Include all active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`) in `stats_payload`.
 - **UI State & Chat**:
+  - Render **Simulation Paths**, **AI Scenario Analyst**, and the **Chat Frame** vertically on the main view (with `st.chat_input` at top level, never hidden inside `st.tabs`) so the chat input stays pinned and immediately accessible while inspecting the chart.
+  - Persist the latest baseline narrative in `st.session_state` so it remains visible across chat reruns.
   - Store conversation memory strictly in Streamlit's `st.session_state` (RAM-only) AND pass prior turns into `generate_analysis_stream`.
   - Render decomposed `sub_question` blocks cleanly with dedicated containers and preserve them in session history.
 

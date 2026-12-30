@@ -146,3 +146,35 @@ def test_dashboard_ollama_offline_fallback() -> None:
     assert len(at.exception) == 0
     assert len(at.warning) >= 1
     assert any(ti.label == "AI Analyst Model" for ti in at.sidebar.text_input)
+
+
+def test_dashboard_chat_input_is_top_level_and_baseline_persists() -> None:
+    """Verifies chat_input is at top level (not hidden in st.tabs) and baseline persists on chat."""
+
+    def fake_stream(
+        prompt: str,
+        stats: dict[str, Any],
+        model: str = "llama3",
+        chat_history: list[dict[str, str]] | None = None,
+    ) -> Generator[dict[str, str], None, None]:
+        yield {"type": "thought", "content": "Thought."}
+        yield {"type": "reflection", "content": "Reflection."}
+        yield {"type": "response", "content": f"Reply to: {prompt[:15]}"}
+
+    source = DASHBOARD_PATH.read_text(encoding="utf-8")
+    assert "st.tabs(" not in source
+
+    with (
+        patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])),
+        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
+    ):
+        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
+        at.run()
+        # Chat input must exist on initial view with zero tab clicks
+        assert len(at.chat_input) == 1
+        # Run baseline analysis, then ask a chat question — baseline must still persist
+        at.button[0].click().run()
+        assert "baseline_analysis" in at.session_state
+        at.chat_input[0].set_value("Why does it fail?").run()
+        assert "baseline_analysis" in at.session_state
+        assert len(at.session_state["messages"]) == 2

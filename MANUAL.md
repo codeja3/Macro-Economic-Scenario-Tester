@@ -73,7 +73,7 @@ At the top of the screen, five metrics summarize your portfolio's performance:
 5. **Avg Failure Month:** The average month at which depleted portfolios hit $0 (calculated only for paths that failed). Helps identify how early your money might run out.
 
 ### 📉 Simulation Paths Chart
-Under the **Simulation Paths** tab, MEST plots 100 sample portfolio lifetimes:
+The **Real Portfolio Value Over Time** section plots 100 sample portfolio lifetimes:
 * **Blue Lines:** Successful paths where your money lasted the entire duration.
 * **Red Lines:** Depleted paths where the portfolio hit $0.
 * **Interactivity:** You can scroll to zoom in/out on the chart, click and drag to pan, and double-click to reset the view.
@@ -82,7 +82,7 @@ Under the **Simulation Paths** tab, MEST plots 100 sample portfolio lifetimes:
 
 ## 5. Using the AI Scenario Analyst
 
-Navigate to the **AI Scenario Analyst** tab on the main page to interact with the local LLM reasoning model.
+Directly below the Simulation Paths chart is the **AI Scenario Analyst** section and the **Chat with LLM Analyst** frame (with the chat input pinned at the bottom of the screen).
 
 > [!NOTE]
 > You can choose which model to use via the **AI Analyst Model** dropdown under **🛠️ Advanced Settings** in the sidebar. This list is populated dynamically from your locally running Ollama instance. If Ollama is offline, a warning will be displayed, and you can manually type a model name.

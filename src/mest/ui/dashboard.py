@@ -479,10 +479,8 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 
 # ==========================================
-# MAIN INTERFACE TABS
+# SIMULATION PATHS VISUALIZATION
 # ==========================================
-tab1, tab2 = st.tabs(["📉 Simulation Paths", "🤖 AI Scenario Analyst"])
-
 regime = classify_scenario(mean_return_annual, volatility_annual, inflation_annual)
 stats_payload: dict[str, Any] = {
     "starting_principal": starting_principal,
@@ -503,71 +501,97 @@ stats_payload: dict[str, Any] = {
     "regime_classification": regime,
 }
 
-with tab1:
-    st.subheader("Real Portfolio Value Over Time (100 Sample Paths)")
+st.subheader("📉 Real Portfolio Value Over Time (100 Sample Paths)")
 
-    # Build long-form DataFrame purely in Polars
-    paths_pl = pl.DataFrame(results.monthly_paths)
-    path_cols = [col for col in paths_pl.columns if col != "month"]
-    path_statuses = {
-        col: "Failed" if results.monthly_paths[col][-1] == 0.0 else "Success"
-        for col in path_cols
+# Build long-form DataFrame purely in Polars
+paths_pl = pl.DataFrame(results.monthly_paths)
+path_cols = [col for col in paths_pl.columns if col != "month"]
+path_statuses = {
+    col: "Failed" if results.monthly_paths[col][-1] == 0.0 else "Success"
+    for col in path_cols
+}
+long_pl = paths_pl.unpivot(
+    index="month", variable_name="path_id", value_name="balance"
+).with_columns(
+    pl.col("path_id").replace_strict(path_statuses).alias("status")
+)
+
+chart = (
+    alt.Chart(long_pl)
+    .mark_line(opacity=0.45, strokeWidth=1.5)
+    .encode(
+        x=alt.X("month:Q", title="Month"),
+        y=alt.Y("balance:Q", title="Real Portfolio Balance ($)"),
+        detail="path_id:N",
+        color=alt.Color(
+            "status:N",
+            scale=alt.Scale(domain=["Success", "Failed"], range=["#3b82f6", "#ef4444"]),
+            legend=alt.Legend(title="Path Status"),
+        ),
+    )
+    .properties(height=420)
+    .interactive()
+)
+
+st.altair_chart(chart, width="stretch")
+
+with st.expander("💡 Understanding the Math"):
+    st.markdown(
+        """
+        This simulator runs **vectorized, in-memory real-dollar simulations** using Polars.
+        For each month $t$ and path:
+        1. **Withdrawal ($W_t$):** Deduct $W_{\\text{bridge}}$ if $t \\le D_{\\text{bridge}}$, else $W_{\\text{post}}$ (in today's real dollars).
+        2. **Real Return ($R_{\\text{real}, t}$):** Nominal return $R_{\\text{nom}, t}$ is deflated by monthly inflation/CPI $\\pi_t$: $R_{\\text{real}, t} = (1 + R_{\\text{nom}, t}) / (1 + \\pi_t) - 1$.
+        3. **Vectorized Loop:** $S_t = \\max\\bigl(0, (S_{t-1} - W_t) \\times (1 + R_{\\text{real}, t})\\bigr)$.
+        """
+    )
+
+# ==========================================
+# AI SCENARIO ANALYST & CHAT FRAME
+# ==========================================
+st.markdown("---")
+st.subheader("🤖 AI Scenario Analyst")
+st.info(
+    f"📋 **Deterministic Regime Classification:** {regime} · **Active Model:** `{selected_model}`"
+)
+
+if st.button("🚀 Run AI Scenario Analysis", key="run_analysis"):
+    baseline_prompt = (
+        "Explain what the chosen simulation scenario entails in plain English. "
+        "Then, provide a qualitative explanation of the statistical realities calculated by the Polars engine "
+        "(the worst, best, and most probable scenarios) and evaluate the vulnerability of the decumulation bridge."
+    )
+    ans_text, t_text, r_text = _render_analysis_stream(
+        baseline_prompt, stats_payload, model=selected_model
+    )
+    st.session_state["baseline_analysis"] = {
+        "content": ans_text,
+        "thought": t_text,
+        "reflection": r_text,
     }
-    long_pl = paths_pl.unpivot(
-        index="month", variable_name="path_id", value_name="balance"
-    ).with_columns(
-        pl.col("path_id").replace_strict(path_statuses).alias("status")
-    )
+elif st.session_state.get("baseline_analysis"):
+    baseline = st.session_state["baseline_analysis"]
+    if baseline.get("thought"):
+        with st.expander("💭 Chain of Thought (CoT)", expanded=False):
+            st.markdown(baseline["thought"])
+    if baseline.get("reflection"):
+        with st.expander("🤔 Self-Reflection (SR)", expanded=False):
+            st.markdown(baseline["reflection"])
+    st.markdown(baseline["content"])
 
-    chart = (
-        alt.Chart(long_pl)
-        .mark_line(opacity=0.45, strokeWidth=1.5)
-        .encode(
-            x=alt.X("month:Q", title="Month"),
-            y=alt.Y("balance:Q", title="Real Portfolio Balance ($)"),
-            detail="path_id:N",
-            color=alt.Color(
-                "status:N",
-                scale=alt.Scale(domain=["Success", "Failed"], range=["#3b82f6", "#ef4444"]),
-                legend=alt.Legend(title="Path Status"),
-            ),
+st.markdown("---")
+st.subheader("💬 Chat with LLM Analyst")
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+chat_frame = st.container(border=True)
+with chat_frame:
+    if not st.session_state.messages:
+        st.caption(
+            "Ask a question below about the chart, metrics, or withdrawal strategy "
+            "(conversation memory is kept strictly in RAM)."
         )
-        .properties(height=450)
-        .interactive()
-    )
-
-    st.altair_chart(chart, width="stretch")
-
-    with st.expander("💡 Understanding the Math"):
-        st.markdown(
-            """
-            This simulator runs **vectorized, in-memory real-dollar simulations** using Polars.
-            For each month $t$ and path:
-            1. **Withdrawal ($W_t$):** Deduct $W_{\\text{bridge}}$ if $t \\le D_{\\text{bridge}}$, else $W_{\\text{post}}$ (in today's real dollars).
-            2. **Real Return ($R_{\\text{real}, t}$):** Nominal return $R_{\\text{nom}, t}$ is deflated by monthly inflation/CPI $\\pi_t$: $R_{\\text{real}, t} = (1 + R_{\\text{nom}, t}) / (1 + \\pi_t) - 1$.
-            3. **Vectorized Loop:** $S_t = \\max\\bigl(0, (S_{t-1} - W_t) \\times (1 + R_{\\text{real}, t})\\bigr)$.
-            """
-        )
-
-with tab2:
-    st.subheader("Local LLM Scenario Narrative")
-    st.info(f"📋 **Deterministic Regime Classification:** {regime}")
-
-    if st.button("🚀 Run AI Scenario Analysis", key="run_analysis"):
-        st.markdown("### Baseline Narrative Analysis")
-        baseline_prompt = (
-            "Explain what the chosen simulation scenario entails in plain English. "
-            "Then, provide a qualitative explanation of the statistical realities calculated by the Polars engine "
-            "(the worst, best, and most probable scenarios) and evaluate the vulnerability of the decumulation bridge."
-        )
-        _render_analysis_stream(baseline_prompt, stats_payload, model=selected_model)
-
-    st.markdown("---")
-    st.subheader("💬 Chat with LLM Analyst")
-
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
@@ -578,9 +602,11 @@ with tab2:
                 with st.expander("🤔 Self-reflection"):
                     st.markdown(message["reflection"])
 
-    if chat_prompt := st.chat_input("Ask a question about this scenario..."):
-        prior_history = list(st.session_state.messages)
+# Top-level chat_input stays pinned at the bottom of the viewport
+if chat_prompt := st.chat_input("Ask a question about this scenario..."):
+    prior_history = list(st.session_state.messages)
 
+    with chat_frame:
         with st.chat_message("user"):
             st.markdown(chat_prompt)
         st.session_state.messages.append({"role": "user", "content": chat_prompt})
