@@ -5,7 +5,9 @@ supporting both stochastic (lognormal) and historical bootstrap simulation modes
 """
 
 from dataclasses import dataclass
+import math
 from typing import Literal
+
 import numpy as np
 import polars as pl
 
@@ -13,6 +15,7 @@ import polars as pl
 @dataclass(frozen=True)
 class SimulationConfig:
     """Configuration parameters for the decumulation simulation."""
+
     starting_principal: float
     bridge_duration_months: int
     bridge_monthly_withdrawal: float
@@ -24,6 +27,44 @@ class SimulationConfig:
     inflation_annual: float                    # Used in stochastic mode
     seed: int = 42
     num_paths: int = 10000
+
+    def __post_init__(self) -> None:
+        """Validates configuration invariants immediately on construction."""
+        float_fields = {
+            "starting_principal": self.starting_principal,
+            "bridge_monthly_withdrawal": self.bridge_monthly_withdrawal,
+            "post_bridge_monthly_withdrawal": self.post_bridge_monthly_withdrawal,
+            "mean_return_annual": self.mean_return_annual,
+            "volatility_annual": self.volatility_annual,
+            "inflation_annual": self.inflation_annual,
+        }
+        for name, val in float_fields.items():
+            if not math.isfinite(val):
+                raise ValueError(f"Parameter '{name}' must be finite, got {val}.")
+
+        if self.simulation_duration_months < 60 or self.simulation_duration_months > 360:
+            raise ValueError("Simulation duration must be between 60 and 360 months.")
+        if self.simulation_mode not in ("stochastic", "historical_bootstrap"):
+            raise ValueError(f"Unknown simulation mode: {self.simulation_mode}")
+        if self.starting_principal < 0.0:
+            raise ValueError("Starting principal must be non-negative.")
+        if self.bridge_monthly_withdrawal < 0.0 or self.post_bridge_monthly_withdrawal < 0.0:
+            raise ValueError("Monthly withdrawals must be non-negative.")
+        if (
+            self.bridge_duration_months < 0
+            or self.bridge_duration_months > self.simulation_duration_months
+        ):
+            raise ValueError(
+                "Bridge duration must be between 0 and simulation_duration_months."
+            )
+        if self.num_paths < 1:
+            raise ValueError("Number of paths must be at least 1.")
+        if self.volatility_annual < 0.0:
+            raise ValueError("Annual volatility must be non-negative.")
+        if self.mean_return_annual <= -1.0:
+            raise ValueError("Mean annual return must be > -1.0.")
+        if self.inflation_annual <= -1.0:
+            raise ValueError("Annual inflation must be > -1.0.")
 
 
 @dataclass(frozen=True)
@@ -77,12 +118,28 @@ def run_simulation(config: SimulationConfig, historical_df: pl.DataFrame | None 
     elif config.simulation_mode == "historical_bootstrap":
         if historical_df is None:
             raise ValueError("Historical data DataFrame must be provided for historical_bootstrap mode.")
-        
+
         # Verify required columns are present in historical_df
         required_cols = {"sp500_tr_return", "treasury_10yr_yield"}
         missing = required_cols - set(historical_df.columns)
         if missing:
             raise ValueError(f"Historical data is missing required columns: {missing}")
+
+        if historical_df.height == 0:
+            raise ValueError("Historical data DataFrame must not be empty.")
+
+        for col in ("sp500_tr_return", "treasury_10yr_yield"):
+            series = historical_df[col]
+            if series.null_count() > 0:
+                raise ValueError(f"Historical data column '{col}' contains null values.")
+            if not bool(series.is_finite().all()):
+                raise ValueError(
+                    f"Historical data column '{col}' contains non-finite values."
+                )
+            if not bool((series > -1.0).all()):
+                raise ValueError(
+                    f"Historical data column '{col}' must contain values > -1.0."
+                )
 
         # Compute monthly yield from annual 10-Yr Treasury yield:
         # y_monthly = (1 + y_annual) ** (1/12) - 1

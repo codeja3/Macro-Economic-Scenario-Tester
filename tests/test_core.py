@@ -309,53 +309,150 @@ def test_simulation_historical_bootstrap() -> None:
 
 def test_simulation_invalid_duration() -> None:
     """Verifies that simulation duration out of bounds raises ValueError."""
-    config_low = SimulationConfig(
-        starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
-        simulation_duration_months=12,  # Too low
-        simulation_mode="stochastic",
-        mean_return_annual=0.07,
-        volatility_annual=0.15,
-        inflation_annual=0.03
-    )
     with pytest.raises(ValueError) as exc_info:
-        run_simulation(config_low)
+        SimulationConfig(
+            starting_principal=100000.0,
+            bridge_duration_months=12,
+            bridge_monthly_withdrawal=1000.0,
+            post_bridge_monthly_withdrawal=500.0,
+            simulation_duration_months=12,  # Too low
+            simulation_mode="stochastic",
+            mean_return_annual=0.07,
+            volatility_annual=0.15,
+            inflation_annual=0.03,
+        )
     assert "duration must be between" in str(exc_info.value).lower()
 
-    config_high = SimulationConfig(
-        starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
-        simulation_duration_months=400,  # Too high
-        simulation_mode="stochastic",
-        mean_return_annual=0.07,
-        volatility_annual=0.15,
-        inflation_annual=0.03
-    )
     with pytest.raises(ValueError) as exc_info:
-        run_simulation(config_high)
+        SimulationConfig(
+            starting_principal=100000.0,
+            bridge_duration_months=12,
+            bridge_monthly_withdrawal=1000.0,
+            post_bridge_monthly_withdrawal=500.0,
+            simulation_duration_months=400,  # Too high
+            simulation_mode="stochastic",
+            mean_return_annual=0.07,
+            volatility_annual=0.15,
+            inflation_annual=0.03,
+        )
     assert "duration must be between" in str(exc_info.value).lower()
 
 
 def test_simulation_invalid_mode() -> None:
     """Verifies that an unknown simulation mode raises ValueError."""
-    config = SimulationConfig(
+    with pytest.raises(ValueError) as exc_info:
+        SimulationConfig(
+            starting_principal=100000.0,
+            bridge_duration_months=12,
+            bridge_monthly_withdrawal=1000.0,
+            post_bridge_monthly_withdrawal=500.0,
+            simulation_duration_months=120,
+            simulation_mode="invalid_mode_here",  # type: ignore[arg-type]
+            mean_return_annual=0.07,
+            volatility_annual=0.15,
+            inflation_annual=0.03,
+        )
+    assert "unknown simulation mode" in str(exc_info.value).lower()
+
+
+def test_simulation_config_fail_fast_validation() -> None:
+    """Verifies SimulationConfig rejects negative, out-of-range, and non-finite inputs."""
+    base = dict(
         starting_principal=100000.0,
         bridge_duration_months=12,
         bridge_monthly_withdrawal=1000.0,
         post_bridge_monthly_withdrawal=500.0,
         simulation_duration_months=120,
-        simulation_mode="invalid_mode_here",  # type: ignore
+        simulation_mode="stochastic",
         mean_return_annual=0.07,
         volatility_annual=0.15,
-        inflation_annual=0.03
+        inflation_annual=0.03,
+        num_paths=100,
     )
-    with pytest.raises(ValueError) as exc_info:
-        run_simulation(config)
-    assert "unknown simulation mode" in str(exc_info.value).lower()
+    invalid_overrides: list[dict[str, object]] = [
+        {"starting_principal": -1.0},
+        {"bridge_monthly_withdrawal": -10.0},
+        {"post_bridge_monthly_withdrawal": -10.0},
+        {"bridge_duration_months": -1},
+        {"bridge_duration_months": 121},
+        {"num_paths": 0},
+        {"num_paths": -5},
+        {"volatility_annual": -0.05},
+        {"mean_return_annual": -1.0},
+        {"inflation_annual": -1.0},
+        {"mean_return_annual": float("nan")},
+        {"volatility_annual": float("inf")},
+        {"starting_principal": float("nan")},
+    ]
+    for override in invalid_overrides:
+        params = {**base, **override}
+        with pytest.raises(ValueError):
+            SimulationConfig(**params)  # type: ignore[arg-type]
+
+
+def test_simulation_bootstrap_rejects_empty_and_corrupt_df() -> None:
+    """Verifies bootstrap mode rejects empty, null, NaN, and <= -1.0 historical data."""
+    cfg = SimulationConfig(
+        starting_principal=100000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=1000.0,
+        post_bridge_monthly_withdrawal=500.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=10,
+    )
+    empty_df = pl.DataFrame(
+        schema={
+            "date": pl.String,
+            "sp500_tr_return": pl.Float64,
+            "cpi_index": pl.Float64,
+            "treasury_10yr_yield": pl.Float64,
+        }
+    )
+    with pytest.raises(ValueError, match="empty"):
+        run_simulation(cfg, historical_df=empty_df)
+
+    null_df = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [None],
+            "cpi_index": [0.001],
+            "treasury_10yr_yield": [0.04],
+        },
+        schema={
+            "date": pl.String,
+            "sp500_tr_return": pl.Float64,
+            "cpi_index": pl.Float64,
+            "treasury_10yr_yield": pl.Float64,
+        },
+    )
+    with pytest.raises(ValueError, match="null"):
+        run_simulation(cfg, historical_df=null_df)
+
+    nan_df = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [float("nan")],
+            "cpi_index": [0.001],
+            "treasury_10yr_yield": [0.04],
+        }
+    )
+    with pytest.raises(ValueError, match="finite"):
+        run_simulation(cfg, historical_df=nan_df)
+
+    oob_df = pl.DataFrame(
+        {
+            "date": ["2000-01-01"],
+            "sp500_tr_return": [0.01],
+            "cpi_index": [0.001],
+            "treasury_10yr_yield": [-1.05],
+        }
+    )
+    with pytest.raises(ValueError, match="-1.0"):
+        run_simulation(cfg, historical_df=oob_df)
 
 
 def test_simulation_bootstrap_missing_cols() -> None:
