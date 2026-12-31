@@ -33,9 +33,7 @@ def test_run_crisis_overlays_replays_full_and_partial_horizons_accurately() -> N
     hist_df = load_historical_data(DATA_CSV)
     cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=5_000.0,
-        post_bridge_monthly_withdrawal=3_500.0,
+        monthly_withdrawal=4_500.0,
         simulation_duration_months=360,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -74,9 +72,7 @@ def test_run_crisis_overlays_respects_cashflows_and_guardrails() -> None:
     hist_df = load_historical_data(DATA_CSV)
     base_cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=360,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.07,
@@ -109,9 +105,7 @@ def test_run_crisis_overlays_rejects_unknown_id_and_handles_empty() -> None:
     hist_df = load_historical_data(DATA_CSV)
     cfg = SimulationConfig(
         starting_principal=500_000.0,
-        bridge_duration_months=0,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=2_000.0,
+        monthly_withdrawal=2_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,

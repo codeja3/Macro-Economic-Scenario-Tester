@@ -27,7 +27,7 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - **Opt-In Local Plan JSON:** Export or import complete plans (`.json`) via the header bar while keeping active session state strictly in RAM.
 4. **Decision Workbench:**
    - **Percentile Fan Chart (`P10-P90` / `P25-P75` / Median)** with one-click toggle to **100 Sample Paths**.
-   - **Safe Bridge Withdrawal Solver:** Binary search over Polars (honoring active cash flows and guardrails) to find the exact maximum monthly bridge spend meeting a target success rate (e.g., 90%).
+   - **Safe Monthly Spending Solver:** Binary search over Polars (honoring active cash flows and guardrails) to find the exact maximum baseline monthly spending meeting a target success rate (e.g., 90%).
    - **Side-by-Side Scenario Comparison:** Pin up to 3 plans in RAM to compare survival rates and ending balances with exact deltas.
 5. **Quantitative AI Scenario Analyst:**
    - Uses local LLMs (like `gemma4:e4b` or `llama3`) via native async `httpx` streaming against Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
@@ -54,7 +54,7 @@ graph TD
 ### Module File References
 * **Frontend UI Shell:** [app.py](src/mest/ui/app.py), [state.py](src/mest/ui/state.py), [charts.py](src/mest/ui/charts.py), and [components/](src/mest/ui/components/) (`sidebar.py`, `metrics.py`, `planning.py`, `workbench.py`, `analyst.py`) manage reactive controls, Plotly charts + crisis overlays, cash flows & guardrails, the solver, scenario comparison, opt-in JSON plan export/import, and live async chat.
 * **Math Engine:** [simulator.py](src/mest/core/simulator.py), [cashflows.py](src/mest/core/cashflows.py), and [crises.py](src/mest/core/crises.py) handle Monte Carlo, circular block bootstrap, rolling cohorts, COLA/nominal cash flows, spending guardrails, named crisis replays, and Polars percentiles.
-* **Withdrawal Solver:** [solver.py](src/mest/core/solver.py) runs binary-search safe bridge withdrawal solving.
+* **Withdrawal Solver:** [solver.py](src/mest/core/solver.py) runs binary-search safe monthly spending solving.
 * **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages native async `httpx` `/api/chat`, local `simulate_what_if` tool calling, XML/thinking streaming, and model filtering.
 * **Scenario Classifier:** [classifier.py](src/mest/llm/classifier.py) deterministically classifies economic regimes.
 

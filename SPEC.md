@@ -28,7 +28,7 @@ src/mest/
 │   ├── crises.py            # Named historical crisis catalog & single-cohort replay overlays
 │   ├── data_loader.py       # Historical CPI, S&P 500, 10-Yr Treasury ingestion & validation
 │   ├── simulator.py         # Vectorized Monte Carlo, block bootstrap, rolling cohorts, guardrails & percentiles
-│   └── solver.py            # Binary-search safe bridge withdrawal solver
+│   └── solver.py            # Binary-search safe monthly spending solver
 │
 ├── llm/
 │   ├── __init__.py
@@ -45,7 +45,7 @@ src/mest/
         ├── sidebar.py       # Left drawer sliders, 3-mode selector, filtered Ollama model dropdown
         ├── metrics.py       # 5 KPI cards + rolling-cohort worst/best banner
         ├── planning.py      # Multi-stream Cash-Flow Timeline + Dynamic Spending Guardrails cards
-        ├── workbench.py     # Safe Bridge Withdrawal Solver + Side-by-Side Scenario Comparison
+        ├── workbench.py     # Safe Monthly Spending Solver + Side-by-Side Scenario Comparison
         └── analyst.py       # Baseline narrative + live async streaming CoT/SR/What-If chat frame
 
 tests/                       # Pytest suite
@@ -90,9 +90,7 @@ from typing import Literal
 @dataclass(frozen=True)
 class SimulationConfig:
     starting_principal: float
-    bridge_duration_months: int
-    bridge_monthly_withdrawal: float
-    post_bridge_monthly_withdrawal: float
+    monthly_withdrawal: float                  # Baseline real monthly spending ($) before cash-flow events
     simulation_duration_months: int            # Range: 60 - 360
     simulation_mode: Literal["stochastic", "historical_bootstrap", "historical_rolling"]
     mean_return_annual: float                  # Arithmetic nominal annual mean (stochastic mode; > -1.0)
@@ -110,9 +108,8 @@ class SimulationConfig:
 
 #### Fail-Fast Validation Contract (`SimulationConfig.__post_init__` & `run_simulation`)
 - All float inputs must be finite (`math.isfinite`).
-- `starting_principal >= 0.0`, `bridge_monthly_withdrawal >= 0.0`, `post_bridge_monthly_withdrawal >= 0.0`.
+- `starting_principal >= 0.0`, `monthly_withdrawal >= 0.0`.
 - `60 <= simulation_duration_months <= 360`.
-- `0 <= bridge_duration_months <= simulation_duration_months`.
 - `num_paths >= 1`.
 - `volatility_annual >= 0.0`, `mean_return_annual > -1.0`, `inflation_annual > -1.0`.
 - `0.0 <= equity_weight <= 1.0`.
@@ -147,11 +144,9 @@ class SimulationResults:
 
 #### Simulation Engine Algorithm (Real-Return Deflation)
 All withdrawals and resulting portfolio balances are expressed in **today's real dollars** (purchasing-power adjusted). For each path $p \in [1, N]$ and month $t \in [1, M]$:
-1. **Withdrawal Amount ($W_t$, in real dollars)**:
-   $$W_t = \begin{cases}
-   W_{\text{bridge}} & t \le D_{\text{bridge}} \\
-   W_{\text{post}} & t > D_{\text{bridge}}
-   \end{cases}$$
+1. **Net Monthly Withdrawal ($W_{t, p}$, in real dollars)**:
+   Baseline real spending $W_{\text{base}}$ (optionally trimmed by `guardrail_withdrawal_cut` when $0 < S_{t-1} < (1 - \text{threshold}) S_0$) plus any active COLA real `CashFlowEvent`s and inflation-deflated fixed nominal `CashFlowEvent`s:
+   $$W_{t, p} = W_{\text{base}, t, p} + \text{real\_cf}_t + \frac{\text{nominal\_cf}_t}{\prod_{k=1}^{t}(1 + \pi_{k, p})}$$
 2. **Monthly Nominal Return ($R_{\text{nom}, t}$) & Monthly Inflation ($\pi_t$)**:
    - In `stochastic` mode:
      $$\sigma_{\text{monthly}} = \frac{\sigma_{\text{annual}}}{\sqrt{12}}, \quad \mu_{\text{monthly}} = \frac{\ln(1 + \mu_{\text{annual}}) - \frac{1}{2}\sigma_{\text{annual}}^2}{12}$$
@@ -170,17 +165,17 @@ All withdrawals and resulting portfolio balances are expressed in **today's real
    $$S_t = \max\bigl(0, (S_{t-1} - W_t) \times (1 + R_{\text{real}, t})\bigr)$$
    *Note: Withdrawals occur at the start of the month, and real growth applies to the remaining balance. NumPy return arrays must be passed directly into Polars without Python `.tolist()` boxing.*
 
-### 2.3. Safe Bridge Withdrawal Solver Contract (`src/mest/core/solver.py`)
+### 2.3. Safe Monthly Spending Solver Contract (`src/mest/core/solver.py`)
 ```python
 @dataclass(frozen=True)
 class SolverResult:
-    max_bridge_monthly_withdrawal: float
+    max_monthly_withdrawal: float
     achieved_success_probability: float
     target_success_probability: float
     iterations: int
     feasible: bool
 ```
-`solve_safe_bridge_withdrawal(config, target_success=0.90, historical_df=None, tolerance=50.0, max_iterations=20) -> SolverResult` performs deterministic binary search over `bridge_monthly_withdrawal` in `[0.0, upper_bound]` (holding `seed` and all other parameters constant) to find the maximum monthly bridge withdrawal achieving `success_probability >= target_success`. If even `$0` bridge withdrawal fails to achieve `target_success`, `feasible=False` and `max_bridge_monthly_withdrawal=0.0`.
+`solve_safe_monthly_withdrawal(config, target_success=0.90, historical_df=None, tolerance=50.0, max_iterations=20) -> SolverResult` performs deterministic binary search over `monthly_withdrawal` in `[0.0, upper_bound]` (holding `seed`, `cash_flows`, `guardrail_*`, and all other parameters constant) to find the maximum baseline real monthly spending achieving `success_probability >= target_success`. If even `$0` base withdrawal fails to achieve `target_success` (e.g., due to large fixed expense events), `feasible=False` and `max_monthly_withdrawal=0.0`.
 
 ### 2.4. Multi-Stream Cash Flows & Named Historical Crisis Overlays (`cashflows.py`, `crises.py`)
 - **`CashFlowEvent` (`src/mest/core/cashflows.py`)**: Frozen dataclass with `name`, `kind` (`"income" | "expense"`), `monthly_amount > 0`, `1 <= start_month <= end_month` (where `start_month == end_month` models a one-time lump sum), and `inflation_adjusted: bool = True`. Nominal (non-COLA) events are deflated along each simulated path by cumulative monthly inflation $\prod_{k=1}^{t}(1 + \pi_k)$.
@@ -232,12 +227,12 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 ## 4. UI Layer Specification (NiceGUI + Plotly)
 
 - **Framework & Launch**: Built with **NiceGUI** (`uv run mest`, binding locally to `127.0.0.1:8501`) with a clean SRP layout (`app.py`, `state.py`, `charts.py`, and `components/`). Replaces Streamlit and Altair cleanly.
-- **Controls (`components/sidebar.py`)**: Left drawer with debounced sliders/selects for starting balance, simulation duration, bridge duration (clamped to simulation duration), bridge & post-bridge withdrawals, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
+- **Controls (`components/sidebar.py`)**: Left drawer with sliders/selects for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
 - **Charts (`charts.py` — Plotly)**:
   - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted).
   - Worst/best historical cohort callout banner in `historical_rolling` mode.
 - **Workbench Features (`components/workbench.py`)**:
-  - **Safe Bridge Withdrawal Solver**: Target success probability slider + async button running `solve_safe_bridge_withdrawal()` off the event loop via `nicegui.run.io_bound`.
+  - **Safe Monthly Spending Solver**: Target success probability slider + async button running `solve_safe_monthly_withdrawal()` off the event loop via `nicegui.run.io_bound`.
   - **Side-by-Side Scenario Comparison**: RAM-only pinned scenarios (up to 3 per browser client) rendered in a `ui.table` with exact `Delta Success` and `Delta Median` vs. the active scenario.
 - **Caching & Paths (`state.py`)**:
   - Pure-Python `functools.lru_cache` keyed on immutable `SimulationConfig` for simulation results + cached CSV loading anchored relative to the package root (CWD-independent).

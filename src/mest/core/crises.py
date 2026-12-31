@@ -112,11 +112,7 @@ def _replay_single_cohort(
     failure_month: int | None = None
 
     for t in range(1, eval_m + 1):
-        base_w = (
-            config.bridge_monthly_withdrawal
-            if t <= config.bridge_duration_months
-            else config.post_bridge_monthly_withdrawal
-        )
+        base_w = config.monthly_withdrawal
         if guardrail_active and base_w > 0.0 and 0.0 < bal < floor:
             base_w *= 1.0 - cut_fraction
 

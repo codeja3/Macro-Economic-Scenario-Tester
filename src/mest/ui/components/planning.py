@@ -138,7 +138,7 @@ def _render_cashflows_card(
                 on_params_change()
 
             dur = state.simulation_duration_months
-            ss_start = min(max(1, state.bridge_duration_months + 1), dur)
+            ss_start = min(61, dur)
             with ui.row().classes("items-center gap-1.5 flex-wrap"):
                 ui.button(
                     "+ Social Security",

@@ -63,9 +63,7 @@ def test_simulation_cashflows_income_improves_and_expense_reduces_balance() -> N
     """Verifies COLA income raises ending balance and lumpy expense reduces it deterministically."""
     base_cfg = SimulationConfig(
         starting_principal=500_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=4_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=4_000.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.05,
@@ -91,9 +89,7 @@ def test_nominal_cashflow_erodes_with_inflation_unlike_cola() -> None:
     """Verifies fixed nominal income (inflation_adjusted=False) loses purchasing power under positive inflation."""
     base = SimulationConfig(
         starting_principal=300_000.0,
-        bridge_duration_months=0,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=3_000.0,
+        monthly_withdrawal=3_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.06,
@@ -116,9 +112,7 @@ def test_guardrails_validation_and_drawdown_survival_improvement() -> None:
     with pytest.raises(ValueError, match="guardrail_drawdown_threshold"):
         SimulationConfig(
             starting_principal=500_000.0,
-            bridge_duration_months=12,
-            bridge_monthly_withdrawal=3_000.0,
-            post_bridge_monthly_withdrawal=3_000.0,
+            monthly_withdrawal=3_000.0,
             simulation_duration_months=60,
             simulation_mode="stochastic",
             mean_return_annual=0.06,
@@ -131,9 +125,7 @@ def test_guardrails_validation_and_drawdown_survival_improvement() -> None:
     with pytest.raises(ValueError, match="guardrail_withdrawal_cut"):
         SimulationConfig(
             starting_principal=500_000.0,
-            bridge_duration_months=12,
-            bridge_monthly_withdrawal=3_000.0,
-            post_bridge_monthly_withdrawal=3_000.0,
+            monthly_withdrawal=3_000.0,
             simulation_duration_months=60,
             simulation_mode="stochastic",
             mean_return_annual=0.06,
@@ -145,9 +137,7 @@ def test_guardrails_validation_and_drawdown_survival_improvement() -> None:
 
     cfg_off = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_500.0,
-        post_bridge_monthly_withdrawal=4_500.0,
+        monthly_withdrawal=5_500.0,
         simulation_duration_months=240,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -192,9 +182,7 @@ def test_historical_mode_nominal_cashflow_and_performance_sla() -> None:
     )
     cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=360,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,

@@ -79,9 +79,7 @@ class AppState:
 
     starting_principal: int = 1_000_000
     simulation_duration_months: int = 360
-    bridge_duration_months: int = 60
-    bridge_monthly_withdrawal: int = 6_000
-    post_bridge_monthly_withdrawal: int = 4_000
+    monthly_withdrawal: int = 5_000
     simulation_mode: SimulationMode = "stochastic"
     mean_return_pct: float = 7.0
     volatility_pct: float = 12.0
@@ -107,11 +105,6 @@ class AppState:
 
     def build_config(self, hist_df: pl.DataFrame) -> SimulationConfig:
         """Builds a validated SimulationConfig from current UI slider values."""
-        clamped_bridge = min(
-            max(0, int(self.bridge_duration_months)), int(self.simulation_duration_months)
-        )
-        self.bridge_duration_months = clamped_bridge
-
         if self.simulation_mode == "stochastic":
             mean_ret = float(self.mean_return_pct) / 100.0
             vol = float(self.volatility_pct) / 100.0
@@ -123,9 +116,7 @@ class AppState:
 
         return SimulationConfig(
             starting_principal=float(self.starting_principal),
-            bridge_duration_months=clamped_bridge,
-            bridge_monthly_withdrawal=float(self.bridge_monthly_withdrawal),
-            post_bridge_monthly_withdrawal=float(self.post_bridge_monthly_withdrawal),
+            monthly_withdrawal=float(self.monthly_withdrawal),
             simulation_duration_months=int(self.simulation_duration_months),
             simulation_mode=self.simulation_mode,
             mean_return_annual=mean_ret,
@@ -150,9 +141,7 @@ class AppState:
         )
         return {
             "starting_principal": config.starting_principal,
-            "bridge_duration_months": config.bridge_duration_months,
-            "bridge_monthly_withdrawal": config.bridge_monthly_withdrawal,
-            "post_bridge_monthly_withdrawal": config.post_bridge_monthly_withdrawal,
+            "monthly_withdrawal": config.monthly_withdrawal,
             "simulation_duration_months": config.simulation_duration_months,
             "simulation_mode": config.simulation_mode,
             "mean_return_annual": round(config.mean_return_annual, 6),
@@ -183,9 +172,7 @@ class AppState:
             "schema_version": PLAN_SCHEMA_VERSION,
             "starting_principal": int(self.starting_principal),
             "simulation_duration_months": int(self.simulation_duration_months),
-            "bridge_duration_months": int(self.bridge_duration_months),
-            "bridge_monthly_withdrawal": int(self.bridge_monthly_withdrawal),
-            "post_bridge_monthly_withdrawal": int(self.post_bridge_monthly_withdrawal),
+            "monthly_withdrawal": int(self.monthly_withdrawal),
             "simulation_mode": self.simulation_mode,
             "mean_return_pct": float(self.mean_return_pct),
             "volatility_pct": float(self.volatility_pct),
@@ -238,14 +225,8 @@ class AppState:
         dur = _clamp_int(data.get("simulation_duration_months"), 60, 360, 360)
         self.starting_principal = _clamp_int(data.get("starting_principal"), 0, 50_000_000, 1_000_000)
         self.simulation_duration_months = dur
-        self.bridge_duration_months = _clamp_int(
-            data.get("bridge_duration_months"), 0, min(120, dur), 60
-        )
-        self.bridge_monthly_withdrawal = _clamp_int(
-            data.get("bridge_monthly_withdrawal"), 0, 100_000, 6_000
-        )
-        self.post_bridge_monthly_withdrawal = _clamp_int(
-            data.get("post_bridge_monthly_withdrawal"), 0, 100_000, 4_000
+        self.monthly_withdrawal = _clamp_int(
+            data.get("monthly_withdrawal"), 0, 100_000, 5_000
         )
         self.simulation_mode = mode
         self.mean_return_pct = _clamp_float(data.get("mean_return_pct"), -5.0, 15.0, 7.0)
@@ -281,12 +262,12 @@ class AppState:
     ) -> None:
         """Pins the current scenario in RAM (keeping at most the latest 3 scenarios)."""
         clean_label = label.strip() or f"Plan {len(self.saved_scenarios) + 1}"
+        cf_note = f" (+{len(config.cash_flows)} CF)" if config.cash_flows else ""
         self.saved_scenarios.append(
             {
                 "label": clean_label,
                 "mode": MODE_LABELS[config.simulation_mode],
-                "bridge": f"${config.bridge_monthly_withdrawal:,.0f}/mo ({config.bridge_duration_months}m)",
-                "post_bridge": f"${config.post_bridge_monthly_withdrawal:,.0f}/mo",
+                "spend": f"${config.monthly_withdrawal:,.0f}/mo{cf_note}",
                 "success_prob": results.success_probability,
                 "median": results.median_ending_balance,
                 "p10": results.percentile_10th_ending_balance,
@@ -304,11 +285,12 @@ class AppState:
         self, config: SimulationConfig, results: SimulationResults
     ) -> list[dict[str, str]]:
         """Formats Active + Pinned scenarios with deltas for tabular rendering."""
+        cf_note = f" (+{len(config.cash_flows)} CF)" if config.cash_flows else ""
         rows: list[dict[str, str]] = [
             {
                 "Scenario": "Active (Current)",
                 "Mode": MODE_LABELS[config.simulation_mode],
-                "Bridge": f"${config.bridge_monthly_withdrawal:,.0f}/mo ({config.bridge_duration_months}m)",
+                "Base Spend": f"${config.monthly_withdrawal:,.0f}/mo{cf_note}",
                 "Success": f"{results.success_probability * 100:.1f}%",
                 "Delta Success": "-",
                 "Median End": f"${results.median_ending_balance:,.0f}",
@@ -322,7 +304,7 @@ class AppState:
                 {
                     "Scenario": str(sc["label"]),
                     "Mode": str(sc["mode"]),
-                    "Bridge": str(sc["bridge"]),
+                    "Base Spend": str(sc["spend"]),
                     "Success": f"{float(sc['success_prob']) * 100:.1f}%",
                     "Delta Success": f"{d_succ:+.1f} pp",
                     "Median End": f"${float(sc['median']):,.0f}",

@@ -115,9 +115,9 @@ async def test_nicegui_workbench_solver_and_scenario_comparison() -> None:
             user.find("Clear Pinned").click()
             await user.should_see("Pin up to 3 scenarios")
 
-            # Run Safe Bridge Withdrawal Solver on default parameters (infeasible at 90% target)
-            user.find("Solve Max Safe Bridge Spend").click()
-            await user.should_see("is not feasible", retries=20)
+            # Run Safe Monthly Spending Solver on default parameters ($1M / 360mo -> feasible!)
+            user.find("Solve Max Safe Monthly Spend").click()
+            await user.should_see("Max Safe Monthly Spend:", retries=20)
 
             # Increase principal to $2M and wait for workbench refresh to clear stale solver result
             principal_slider = next(
@@ -136,8 +136,8 @@ async def test_nicegui_workbench_solver_and_scenario_comparison() -> None:
             )
             target_slider.set_value(80)
             await user.should_see("80%")
-            user.find("Solve Max Safe Bridge Spend").click()
-            await user.should_see("Max Safe Bridge Spend:", retries=20)
+            user.find("Solve Max Safe Monthly Spend").click()
+            await user.should_see("Max Safe Monthly Spend:", retries=20)
 
 
 async def test_nicegui_async_analyst_baseline_chat_memory_and_what_if_cards() -> None:

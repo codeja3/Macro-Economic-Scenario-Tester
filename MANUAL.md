@@ -38,12 +38,10 @@ Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your web browser.
 
 The left drawer (collapsible via the top-left menu button) contains all parameters to configure your portfolio planning and simulation settings. Hovering over any slider label displays a tooltip describing the parameter.
 
-### Portfolio & Bridge
+### Portfolio & Spending
 * **Starting Principal:** The total size of your investment portfolio at the moment retirement starts (e.g. $1,000,000). All balances and withdrawals are modeled in **today's real purchasing-power dollars**.
 * **Simulation Duration (Months):** The total length of the retirement test. Ranges from 5 years (60 months) to 30 years (360 months).
-* **Bridge Duration (Months):** The duration of your early retirement "bridge" phase (bounded by the simulation duration). This is typically a period where you withdraw more money before other income streams (like pensions, Social Security, or annuities) kick in.
-* **Bridge Monthly Withdrawal ($):** The real monthly dollar amount (today's purchasing power) you withdraw during the bridge period.
-* **Post-Bridge Monthly Withdrawal ($):** The real monthly dollar amount (today's purchasing power) you withdraw after the bridge period has ended.
+* **Base Monthly Spending ($):** Your baseline real monthly retirement spending in today's purchasing power before layering income streams (Social Security, pensions) or lumpy events in the **Cash Flows & Guardrails** panel.
 
 ### Macroeconomic Assumptions
 * **Simulation Mode:**
@@ -83,7 +81,7 @@ At the top of the canvas, five metric cards summarize your portfolio's performan
 * **Income Streams & Lumpy Events:** Add recurring income streams (Social Security, pensions), recurring expenses (mortgages), or one-time lump sums (`Start Mo == End Mo`) in either **COLA** (inflation-adjusted real dollars) or **Nominal** (fixed dollar) terms via quick presets or the custom form.
 * **Dynamic Spending Guardrails:** Toggle **Enable Bear-Market Guardrails** to automatically trim discretionary base withdrawals whenever your real portfolio balance drops below your chosen drawdown floor, restoring full spending once recovered. Live readouts show **Avg Spending Cut %** and **Triggered On % of paths**.
 * **Save / Load Plan (`.json`):** Use the **Save Plan** and **Load Plan** buttons in the top bar to download or restore a local `.json` snapshot of your full configuration (sliders, cash flows, guardrails, and selected crises) without writing anything to a server or cloud database.
-* **Safe Bridge Withdrawal Solver:** Choose a **Target Success Probability (%)** (default `90%`) and click **Solve Max Safe Bridge Spend** to find the highest sustainable real monthly bridge withdrawal for your current settings (including active cash flows and guardrails).
+* **Safe Monthly Spending Solver:** Choose a **Target Success Probability (%)** (default `90%`) and click **Solve Max Safe Monthly Spend** to find the highest sustainable baseline real monthly spending for your current settings (including active cash flows and guardrails).
 * **Side-by-Side Scenario Comparison:** Label and click **Pin Current Scenario** (up to 3 scenarios kept in RAM) to compare survival rates and median ending balances with exact deltas against your active sliders.
 
 ---

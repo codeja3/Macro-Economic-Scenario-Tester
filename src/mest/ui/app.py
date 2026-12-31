@@ -158,8 +158,8 @@ def _render_trajectory_section(
         ):
             ui.markdown(
                 "This simulator runs **vectorized, in-memory real-dollar simulations** using Polars:\n\n"
-                "1. **Withdrawal:** Deduct bridge spend if `t <= D_bridge`, else post-bridge spend, "
-                "adjusted by active guardrails and any COLA or fixed nominal cash-flow streams.\n"
+                "1. **Withdrawal:** Deduct base monthly spending, adjusted by active guardrails "
+                "and any COLA or fixed nominal cash-flow streams.\n"
                 "2. **Real Return:** Nominal return deflated by monthly inflation/CPI: "
                 "`R_real = (1 + R_nom) / (1 + pi) - 1`.\n"
                 "3. **Recurrence:** `S_t = max(0, (S_{t-1} - W_t) * (1 + R_real))`."

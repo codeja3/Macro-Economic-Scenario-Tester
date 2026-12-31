@@ -14,7 +14,7 @@ from mest.ui.state import AppState
 _BASELINE_PROMPT = (
     "Explain what the chosen simulation scenario entails in plain English. "
     "Then, provide a qualitative explanation of the statistical realities calculated by the Polars engine "
-    "(the worst, best, and most probable scenarios) and evaluate the vulnerability of the decumulation bridge."
+    "(the worst, best, and most probable scenarios) and evaluate Sequence of Returns Risk and cash-flow vulnerabilities."
 )
 
 

@@ -150,7 +150,7 @@ def _render_drawer_body(
             ui.label("PLAN PARAMETERS").classes(
                 "text-[11px] font-semibold uppercase tracking-widest text-slate-400"
             )
-            ui.label("Portfolio & Bridge").classes(
+            ui.label("Portfolio & Spending").classes(
                 "text-sm font-semibold text-slate-900 mb-2"
             )
 
@@ -165,19 +165,6 @@ def _render_drawer_body(
                 on_change=_make_updater(state, "starting_principal", int, on_params_change),
             )
 
-            bridge_slider_ref: dict[str, Any] = {}
-
-            def _on_duration_change(v: float) -> None:
-                dur = int(v)
-                state.simulation_duration_months = dur
-                max_bridge = min(120, dur)
-                state.bridge_duration_months = min(state.bridge_duration_months, max_bridge)
-                if "slider" in bridge_slider_ref:
-                    bridge_slider_ref["slider"].props(f"max={max_bridge}")
-                    bridge_slider_ref["slider"].set_value(state.bridge_duration_months)
-                    bridge_slider_ref["badge"].set_text(f"{state.bridge_duration_months} mo")
-                on_params_change()
-
             _labeled_slider(
                 "Simulation Duration (Months)",
                 min_val=60,
@@ -186,46 +173,21 @@ def _render_drawer_body(
                 value=state.simulation_duration_months,
                 fmt=lambda v: f"{int(v)} mo ({int(v) // 12} yr)",
                 tooltip_text="Total length of the retirement stress test (60 to 360 months).",
-                on_change=_on_duration_change,
-            )
-
-            b_slider, b_badge = _labeled_slider(
-                "Bridge Duration (Months)",
-                min_val=0,
-                max_val=min(120, state.simulation_duration_months),
-                step=6,
-                value=state.bridge_duration_months,
-                fmt=lambda v: f"{int(v)} mo",
-                tooltip_text="Early retirement high-withdrawal bridge phase before pensions or Social Security.",
-                on_change=_make_updater(state, "bridge_duration_months", int, on_params_change),
-            )
-            bridge_slider_ref["slider"] = b_slider
-            bridge_slider_ref["badge"] = b_badge
-
-            _labeled_slider(
-                "Bridge Monthly Withdrawal ($)",
-                min_val=0,
-                max_val=25_000,
-                step=250,
-                value=state.bridge_monthly_withdrawal,
-                fmt=lambda v: f"${v:,.0f}/mo",
-                tooltip_text="Real monthly withdrawal during the bridge period.",
-                on_change=_make_updater(
-                    state, "bridge_monthly_withdrawal", int, on_params_change
-                ),
+                on_change=_make_updater(state, "simulation_duration_months", int, on_params_change),
             )
 
             _labeled_slider(
-                "Post-Bridge Monthly Withdrawal ($)",
+                "Base Monthly Spending ($)",
                 min_val=0,
                 max_val=25_000,
                 step=250,
-                value=state.post_bridge_monthly_withdrawal,
+                value=state.monthly_withdrawal,
                 fmt=lambda v: f"${v:,.0f}/mo",
-                tooltip_text="Real monthly withdrawal after the bridge period ends.",
-                on_change=_make_updater(
-                    state, "post_bridge_monthly_withdrawal", int, on_params_change
+                tooltip_text=(
+                    "Baseline real monthly retirement spending before layered income streams "
+                    "(Social Security, pensions) or lumpy events."
                 ),
+                on_change=_make_updater(state, "monthly_withdrawal", int, on_params_change),
             )
 
         ui.separator().classes("bg-slate-200/70")

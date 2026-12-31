@@ -31,9 +31,7 @@ def test_state_caches_data_and_simulation_and_resolves_cwd(
 
     cfg = SimulationConfig(
         starting_principal=500_000.0,
-        bridge_duration_months=24,
-        bridge_monthly_withdrawal=3_000.0,
-        post_bridge_monthly_withdrawal=2_000.0,
+        monthly_withdrawal=2_500.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -55,12 +53,12 @@ def test_app_state_config_comparison_and_chat_history() -> None:
     hist_df = get_historical_data()
     state = AppState()
     state.simulation_duration_months = 60
-    state.bridge_duration_months = 120  # exceeds duration -> must clamp
+    state.monthly_withdrawal = 4_200
     state.simulation_mode = "historical_rolling"
     state.equity_weight_pct = 70
 
     cfg = state.build_config(hist_df)
-    assert cfg.bridge_duration_months == 60
+    assert cfg.monthly_withdrawal == pytest.approx(4_200.0)
     assert cfg.equity_weight == pytest.approx(0.70)
     assert cfg.mean_return_annual != 0.0
     assert cfg.volatility_annual != 0.0
@@ -96,9 +94,7 @@ def test_plotly_fan_and_sample_path_figures() -> None:
     """Verifies Plotly figure builders produce valid dark-themed fan and path figures."""
     cfg = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=2_500.0,
-        post_bridge_monthly_withdrawal=1_000.0,
+        monthly_withdrawal=1_800.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.05,
@@ -134,7 +130,7 @@ def test_app_state_plan_json_roundtrip_and_validation() -> None:
     hist_df = get_historical_data()
     state = AppState()
     state.starting_principal = 1_500_000
-    state.bridge_duration_months = 48
+    state.monthly_withdrawal = 6_250
     state.simulation_mode = "historical_bootstrap"
     state.equity_weight_pct = 75
     state.guardrail_enabled = True
@@ -151,7 +147,7 @@ def test_app_state_plan_json_roundtrip_and_validation() -> None:
     restored.import_plan_json(json_str)
 
     assert restored.starting_principal == 1_500_000
-    assert restored.bridge_duration_months == 48
+    assert restored.monthly_withdrawal == 6_250
     assert restored.simulation_mode == "historical_bootstrap"
     assert restored.equity_weight_pct == 75
     assert restored.guardrail_enabled is True
@@ -178,9 +174,7 @@ def test_plotly_fan_chart_renders_named_historical_crisis_overlays() -> None:
     hist_df = get_historical_data()
     cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=5_500.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=4_500.0,
         simulation_duration_months=360,
         simulation_mode="stochastic",
         mean_return_annual=0.07,

@@ -30,9 +30,7 @@ class SimulationConfig:
     """Configuration parameters for the decumulation simulation."""
 
     starting_principal: float
-    bridge_duration_months: int
-    bridge_monthly_withdrawal: float
-    post_bridge_monthly_withdrawal: float
+    monthly_withdrawal: float                  # Baseline real monthly spending ($) before cash flows
     simulation_duration_months: int            # Range: 60 - 360
     simulation_mode: SimulationMode
     mean_return_annual: float                  # Arithmetic nominal annual mean (stochastic mode)
@@ -51,8 +49,7 @@ class SimulationConfig:
         """Ensures all floating-point parameters are finite numbers."""
         float_fields = {
             "starting_principal": self.starting_principal,
-            "bridge_monthly_withdrawal": self.bridge_monthly_withdrawal,
-            "post_bridge_monthly_withdrawal": self.post_bridge_monthly_withdrawal,
+            "monthly_withdrawal": self.monthly_withdrawal,
             "mean_return_annual": self.mean_return_annual,
             "volatility_annual": self.volatility_annual,
             "inflation_annual": self.inflation_annual,
@@ -90,15 +87,8 @@ class SimulationConfig:
             raise ValueError(f"Unknown simulation mode: {self.simulation_mode}")
         if self.starting_principal < 0.0:
             raise ValueError("Starting principal must be non-negative.")
-        if self.bridge_monthly_withdrawal < 0.0 or self.post_bridge_monthly_withdrawal < 0.0:
-            raise ValueError("Monthly withdrawals must be non-negative.")
-        if (
-            self.bridge_duration_months < 0
-            or self.bridge_duration_months > self.simulation_duration_months
-        ):
-            raise ValueError(
-                "Bridge duration must be between 0 and simulation_duration_months."
-            )
+        if self.monthly_withdrawal < 0.0:
+            raise ValueError("Monthly withdrawal must be non-negative.")
         if self.num_paths < 1:
             raise ValueError("Number of paths must be at least 1.")
         self._validate_macro_bounds()
@@ -311,14 +301,10 @@ def _simulate_balance_matrix(
     total_cut_dollars = np.zeros(n, dtype=np.float64)
     ever_triggered = np.zeros(n, dtype=bool)
 
-    for t in range(1, m + 1):
-        base_w = (
-            config.bridge_monthly_withdrawal
-            if t <= config.bridge_duration_months
-            else config.post_bridge_monthly_withdrawal
-        )
-        total_planned_base += base_w
+    base_w = config.monthly_withdrawal
+    total_planned_base = base_w * m
 
+    for t in range(1, m + 1):
         if guardrail_active and base_w > 0.0:
             triggered = (prev > 0.0) & (prev < floor)
             ever_triggered |= triggered

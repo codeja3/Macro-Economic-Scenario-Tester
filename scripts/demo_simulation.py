@@ -7,6 +7,8 @@ and execution runtimes.
 
 from pathlib import Path
 import time
+
+from mest.core.cashflows import CashFlowEvent
 from mest.core.data_loader import load_historical_data
 from mest.core.simulator import SimulationConfig, run_simulation
 
@@ -27,36 +29,43 @@ def main() -> None:
 
     # Define a realistic retirement scenario:
     # - Start with $1,000,000.
-    # - Spend $8,000/month for 5 years (early retirement bridge period).
-    # - Spend $4,000/month after the bridge (Social Security/pensions kick in).
+    # - Base real spending of $6,000/month.
+    # - Social Security ($2,500/month, COLA-adjusted) starting at month 61.
     # - Test over 30 years (360 months).
     starting_principal = 1_000_000.0
-    bridge_duration = 60
-    bridge_spend = 8_000.0
-    post_bridge_spend = 4_000.0
+    monthly_spend = 6_000.0
     duration_months = 360
     num_paths = 10_000
+    cash_flows = (
+        CashFlowEvent(
+            name="Social Security",
+            kind="income",
+            monthly_amount=2_500.0,
+            start_month=61,
+            end_month=duration_months,
+            inflation_adjusted=True,
+        ),
+    )
 
     print("--- Portfolio Strategy Configuration ---")
     print(f"Starting Principal:     ${starting_principal:,.2f}")
     print(f"Simulation Horizon:     {duration_months} months ({duration_months // 12} years)")
-    print(f"Bridge Period Spend:    ${bridge_spend:,.2f}/month for first {bridge_duration} months")
-    print(f"Post-Bridge Spend:      ${post_bridge_spend:,.2f}/month")
+    print(f"Base Monthly Spending:  ${monthly_spend:,.2f}/month")
+    print("Income Streams:         Social Security +$2,500/mo starting Month 61 (COLA)")
     print(f"Number of Paths:        {num_paths:,}\n")
 
     # 2. Run Stochastic (Monte Carlo) Simulation
     stochastic_config = SimulationConfig(
         starting_principal=starting_principal,
-        bridge_duration_months=bridge_duration,
-        bridge_monthly_withdrawal=bridge_spend,
-        post_bridge_monthly_withdrawal=post_bridge_spend,
+        monthly_withdrawal=monthly_spend,
         simulation_duration_months=duration_months,
         simulation_mode="stochastic",
         mean_return_annual=0.07,  # 7% annual average
         volatility_annual=0.15,   # 15% annual volatility (standard stock volatility)
         inflation_annual=0.03,    # 3% annual inflation
         num_paths=num_paths,
-        seed=101
+        seed=101,
+        cash_flows=cash_flows,
     )
 
     print("Running STOCHASTIC (Monte Carlo) Simulation...")
@@ -75,16 +84,15 @@ def main() -> None:
     # 3. Run Historical Bootstrap Simulation
     bootstrap_config = SimulationConfig(
         starting_principal=starting_principal,
-        bridge_duration_months=bridge_duration,
-        bridge_monthly_withdrawal=bridge_spend,
-        post_bridge_monthly_withdrawal=post_bridge_spend,
+        monthly_withdrawal=monthly_spend,
         simulation_duration_months=duration_months,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,  # Unused in bootstrap
         volatility_annual=0.0,   # Unused in bootstrap
         inflation_annual=0.0,    # Unused in bootstrap
         num_paths=num_paths,
-        seed=101
+        seed=101,
+        cash_flows=cash_flows,
     )
 
     print("Running HISTORICAL BOOTSTRAP Simulation (60/40 Equity/Bond Mix)...")
