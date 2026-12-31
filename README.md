@@ -20,15 +20,20 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - **Monte Carlo Stochastic:** Generates paths using unbiased arithmetic-mean lognormal return distributions deflated by expected annual inflation into today's real dollars.
    - **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (configurable 1-60 months, default 12) of paired S&P 500 total returns, 10-Year Treasury yields (configurable equity/bond allocation, default 60/40), and CPI inflation dating back to **1871**.
    - **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since 1871 and reports your worst and best historical cohort start dates.
-3. **Decision Workbench:**
+3. **Cash Flows, Guardrails & Crisis Overlays:**
+   - **Multi-Stream Cash Flows & Lumpy Events:** Layer COLA-adjusted (real) or fixed nominal income streams (Social Security, pensions) and expenses/lump sums (mortgages, tuition, downsizing) onto your base decumulation plan.
+   - **Dynamic Spending Guardrails:** Optional Guyton–Klinger bear-market drawdown spending cuts on discretionary withdrawals with live `Avg Spending Cut %` and trigger-rate metrics.
+   - **Named Historical Crisis Overlays:** One-click overlay of **1929 Depression**, **1966 Stagflation**, **1973 Oil Shock**, **2000 Dot-Com**, and **2008 Financial Crisis** replayed against your exact plan directly on the Percentile Fan Chart.
+   - **Opt-In Local Plan JSON:** Export or import complete plans (`.json`) via the header bar while keeping active session state strictly in RAM.
+4. **Decision Workbench:**
    - **Percentile Fan Chart (`P10-P90` / `P25-P75` / Median)** with one-click toggle to **100 Sample Paths**.
-   - **Safe Bridge Withdrawal Solver:** Binary search over Polars to find the exact maximum monthly bridge spend meeting a target success rate (e.g., 90%).
+   - **Safe Bridge Withdrawal Solver:** Binary search over Polars (honoring active cash flows and guardrails) to find the exact maximum monthly bridge spend meeting a target success rate (e.g., 90%).
    - **Side-by-Side Scenario Comparison:** Pin up to 3 plans in RAM to compare survival rates and ending balances with exact deltas.
-4. **Quantitative AI Scenario Analyst:**
+5. **Quantitative AI Scenario Analyst:**
    - Uses local LLMs (like `gemma4:e4b` or `llama3`) via native async `httpx` streaming against Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
    - Supports **local Polars `simulate_what_if` tool calling** (with automatic fallback for non-tool models) so What-If questions return verified simulation deltas directly inside the chat.
    - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat and a persistent pinned footer input bar.
-5. **Interactive Data Visualization:** Pure-Python **Plotly** (`ui.plotly`) **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) and batched **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with smooth zoom, pan, and hover tooltips — zero external font/CDN requests.
+6. **Interactive Data Visualization:** Pure-Python **Plotly** (`ui.plotly`) **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) with historical crisis overlays and batched **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with smooth zoom, pan, and hover tooltips — zero external font/CDN requests.
 
 ---
 
@@ -47,8 +52,8 @@ graph TD
 ```
 
 ### Module File References
-* **Frontend UI Shell:** [app.py](src/mest/ui/app.py), [state.py](src/mest/ui/state.py), [charts.py](src/mest/ui/charts.py), and [components/](src/mest/ui/components/) (`sidebar.py`, `metrics.py`, `workbench.py`, `analyst.py`) manage reactive controls, Plotly charts, the solver, scenario comparison, and live async chat.
-* **Math Engine:** [simulator.py](src/mest/core/simulator.py) handles Monte Carlo, circular block bootstrap, rolling cohorts, and Polars percentiles.
+* **Frontend UI Shell:** [app.py](src/mest/ui/app.py), [state.py](src/mest/ui/state.py), [charts.py](src/mest/ui/charts.py), and [components/](src/mest/ui/components/) (`sidebar.py`, `metrics.py`, `planning.py`, `workbench.py`, `analyst.py`) manage reactive controls, Plotly charts + crisis overlays, cash flows & guardrails, the solver, scenario comparison, opt-in JSON plan export/import, and live async chat.
+* **Math Engine:** [simulator.py](src/mest/core/simulator.py), [cashflows.py](src/mest/core/cashflows.py), and [crises.py](src/mest/core/crises.py) handle Monte Carlo, circular block bootstrap, rolling cohorts, COLA/nominal cash flows, spending guardrails, named crisis replays, and Polars percentiles.
 * **Withdrawal Solver:** [solver.py](src/mest/core/solver.py) runs binary-search safe bridge withdrawal solving.
 * **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages native async `httpx` `/api/chat`, local `simulate_what_if` tool calling, XML/thinking streaming, and model filtering.
 * **Scenario Classifier:** [classifier.py](src/mest/llm/classifier.py) deterministically classifies economic regimes.
@@ -83,7 +88,7 @@ Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your browser.
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (77 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & RAM state, scripts, and headless NiceGUI `User` UI flows (95–97% core engine branch coverage, 0 `ruff`/`mypy --strict`/`bandit`/`deptry`/`pip-audit` issues):
+The project is backed by an offline test suite (90 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, COLA/nominal cash flows, dynamic spending guardrails, named historical crisis overlays, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & JSON plan state, scripts, and headless NiceGUI `User` UI flows:
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts
