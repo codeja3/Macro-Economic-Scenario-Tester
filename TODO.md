@@ -76,6 +76,6 @@ This document lists the step-by-step implementation tasks mapped to the developm
 ## Phase 10: Diagnostics Suite, Multi-Tab Workspace & Upgraded AI Co-Pilot Tools (SDD/TDD)
 - [x] **Task 10.1**: Lock Phase 10 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, and `MEMORY.md` on branch `phase-10-diagnostics-tabs-tools`.
 - [x] **Task 10.2**: Implement Sensitivity Tornado scanner (`run_sensitivity_scan`) and Year-by-Year Cash-Flow Ledger (`build_annual_ledger`, `ledger_to_csv`) in `src/mest/core/diagnostics.py` with TDD tests in `tests/test_diagnostics.py`.
-- [ ] **Task 10.3**: Add `solve_safe_monthly_withdrawal` and `run_sensitivity_scan` deterministic Polars tool calling to `src/mest/llm/orchestrator.py` with sync & async TDD tests in `tests/test_llm.py`.
+- [x] **Task 10.3**: Add `solve_safe_monthly_withdrawal` and `run_sensitivity_scan` deterministic Polars tool calling to `src/mest/llm/orchestrator.py` with sync & async TDD tests in `tests/test_llm.py`.
 - [ ] **Task 10.4**: Add Plotly Tornado chart (`build_sensitivity_tornado_figure`), Stress Lab & Ledger component (`src/mest/ui/components/diagnostics.py`), and 4-tab NiceGUI workspace navigation (`src/mest/ui/app.py`) with TDD unit & headless `User` tests.
 - [ ] **Task 10.5**: Sync `README.md`, `MANUAL.md`, and `TODO.md`, run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`), and launch `uv run mest` from the branch for live testing.

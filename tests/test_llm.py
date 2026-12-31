@@ -712,3 +712,88 @@ async def test_astream_analysis_decomposes_long_prompt_and_offline_tags() -> Non
     sub_qs = [c["content"] for c in chunks if c["type"] == "sub_question"]
     assert sub_qs == ["Check bridge risk.", "Check inflation."]
     assert "/api/generate" in seen_paths
+
+
+async def test_astream_analysis_executes_solver_and_sensitivity_tools() -> None:
+    """Verifies Ollama can invoke solve_safe_monthly_withdrawal and run_sensitivity_scan tools."""
+    base_cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        monthly_withdrawal=5_500.0,
+        simulation_duration_months=240,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.14,
+        inflation_annual=0.03,
+        num_paths=300,
+        seed=42,
+    )
+    requests_seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        requests_seen.append(body)
+        if len(requests_seen) == 1:
+            ndjson = (
+                json.dumps(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "solve_safe_monthly_withdrawal",
+                                        "arguments": {"target_success_probability": 0.90},
+                                    }
+                                },
+                                {
+                                    "function": {
+                                        "name": "run_sensitivity_scan",
+                                        "arguments": {},
+                                    }
+                                },
+                            ],
+                        },
+                        "done": True,
+                    }
+                )
+                + "\n"
+            )
+            return httpx.Response(200, content=ndjson.encode("utf-8"))
+        ndjson = json.dumps(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "<response>Safe spend and sensitivity levers verified.</response>",
+                },
+                "done": True,
+            }
+        )
+        return httpx.Response(200, content=ndjson.encode("utf-8"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chunks = [
+            c
+            async for c in astream_analysis(
+                "What is my max safe spend for 90% and my biggest risk?",
+                {"success_probability": 0.70},
+                model="gemma4:e4b",
+                base_config=base_cfg,
+                client=client,
+            )
+        ]
+
+    assert len(requests_seen) == 2
+    first_tools = requests_seen[0].get("tools", [])
+    assert isinstance(first_tools, list)
+    tool_names = {t["function"]["name"] for t in first_tools if isinstance(t, dict)}
+    assert tool_names == {
+        "simulate_what_if",
+        "solve_safe_monthly_withdrawal",
+        "run_sensitivity_scan",
+    }
+
+    tool_cards = [c["content"] for c in chunks if c["type"] == "tool_result"]
+    assert len(tool_cards) == 2
+    assert any("Safe-Spend Solver" in card for card in tool_cards)
+    assert any("Sensitivity Scan" in card for card in tool_cards)

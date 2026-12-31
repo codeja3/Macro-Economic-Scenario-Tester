@@ -22,7 +22,9 @@ from loguru import logger
 import polars as pl
 import requests
 
+from mest.core.diagnostics import run_sensitivity_scan
 from mest.core.simulator import SimulationConfig, run_simulation
+from mest.core.solver import solve_safe_monthly_withdrawal
 
 OLLAMA_BASE_URL = os.getenv("MEST_OLLAMA_URL", "http://localhost:11434")
 
@@ -111,6 +113,47 @@ WHAT_IF_TOOL_SCHEMA: dict[str, Any] = {
     },
 }
 
+SOLVE_SAFE_SPEND_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "solve_safe_monthly_withdrawal",
+        "description": (
+            "Runs a verified binary-search Polars solver to find the highest sustainable "
+            "baseline real monthly spending meeting a target success probability."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "target_success_probability": {
+                    "type": "number",
+                    "description": "Target survival fraction in (0.0, 1.0], e.g. 0.90 for 90%",
+                },
+            },
+        },
+    },
+}
+
+SENSITIVITY_SCAN_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "run_sensitivity_scan",
+        "description": (
+            "Runs a verified Polars Tornado sensitivity scan across spending, principal, "
+            "fees, horizon, and macro/equity assumptions, ranking the largest risk drivers."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+}
+
+ALL_POLARS_TOOLS: list[dict[str, Any]] = [
+    WHAT_IF_TOOL_SCHEMA,
+    SOLVE_SAFE_SPEND_TOOL_SCHEMA,
+    SENSITIVITY_SCAN_TOOL_SCHEMA,
+]
+
 
 def filter_chat_models(models: list[str]) -> list[str]:
     """Filters out embedding-only models when chat-capable models are available.
@@ -178,6 +221,70 @@ def run_what_if_simulation(
         ),
         "what_if_average_failure_month": round(new_res.average_failure_month, 2),
     }
+
+
+def _run_solver_tool(
+    base_config: SimulationConfig,
+    args: dict[str, Any],
+    historical_df: pl.DataFrame | None,
+) -> tuple[dict[str, Any], str]:
+    """Executes the local Polars safe-spending binary solver tool."""
+    try:
+        raw_target = float(args.get("target_success_probability", 0.90))
+        target = raw_target / 100.0 if 1.0 < raw_target <= 100.0 else raw_target
+        res = solve_safe_monthly_withdrawal(
+            base_config, target_success=target, historical_df=historical_df
+        )
+    except (ValueError, TypeError) as err:
+        err_dict: dict[str, Any] = {"error": f"Safe-spend solver rejected: {err}"}
+        return err_dict, f"Safe-Spend Solver rejected: {err}"
+
+    delta_w = res.max_monthly_withdrawal - base_config.monthly_withdrawal
+    payload: dict[str, Any] = {
+        "feasible": res.feasible,
+        "target_success_probability": round(res.target_success_probability, 4),
+        "achieved_success_probability": round(res.achieved_success_probability, 4),
+        "max_monthly_withdrawal": round(res.max_monthly_withdrawal, 2),
+        "delta_vs_current_monthly_withdrawal": round(delta_w, 2),
+    }
+    if res.feasible:
+        summary = (
+            f"Verified Polars Safe-Spend Solver (target >= {res.target_success_probability * 100:.0f}%): "
+            f"Max Safe Spend **${res.max_monthly_withdrawal:,.0f}/mo** ({delta_w:+,.0f}/mo vs. current) · "
+            f"Achieved **{res.achieved_success_probability * 100:.1f}%**"
+        )
+    else:
+        summary = (
+            f"Verified Polars Safe-Spend Solver: Target >= {res.target_success_probability * 100:.0f}% "
+            f"not feasible even at $0/mo base spend (achieves {res.achieved_success_probability * 100:.1f}%)"
+        )
+    return payload, summary
+
+
+def _run_sensitivity_tool(
+    base_config: SimulationConfig,
+    historical_df: pl.DataFrame | None,
+) -> tuple[dict[str, Any], str]:
+    """Executes the local Polars Tornado sensitivity scanner tool."""
+    scan = run_sensitivity_scan(base_config, historical_df=historical_df)
+    top_bars = scan.bars[:3]
+    payload: dict[str, Any] = {
+        "baseline_success_probability": round(scan.baseline_success_probability, 4),
+        "ranked_levers": [
+            {
+                "lever": b.lever,
+                "impact_spread_pp": b.impact_spread_pp,
+                "low_label": b.low_label,
+                "delta_low_pp": b.delta_low_pp,
+                "high_label": b.high_label,
+                "delta_high_pp": b.delta_high_pp,
+            }
+            for b in scan.bars
+        ],
+    }
+    top_str = "; ".join(f"{b.lever} ({b.impact_spread_pp:.1f} pp swing)" for b in top_bars)
+    summary = f"Verified Polars Sensitivity Scan — Top Risk Levers: {top_str}"
+    return payload, summary
 
 
 def _format_tool_result_markdown(tool_result: dict[str, Any]) -> str:
@@ -339,9 +446,13 @@ def _build_chat_messages(
 ) -> list[dict[str, Any]]:
     """Constructs structured Ollama `/api/chat` messages with system instructions and history."""
     tool_instruction = (
-        "\nIf the user asks a 'what-if' question with changed parameters (e.g., different withdrawal, "
-        "bridge length, return, inflation, or equity allocation), call the `simulate_what_if` tool "
-        "first so your answer cites exact Polars simulation results."
+        "\nYou have three verified local Polars tools available:\n"
+        "- `simulate_what_if`: call for 'what-if' questions with changed parameters (spending, principal, "
+        "return, inflation, volatility, equity allocation, or fee).\n"
+        "- `solve_safe_monthly_withdrawal`: call when asked for the maximum safe monthly spending "
+        "to reach a target survival rate (e.g., 90% or 95%).\n"
+        "- `run_sensitivity_scan`: call when asked which assumptions or risk levers most affect the plan.\n"
+        "Always call the appropriate tool first so your answer cites exact Polars results."
         if has_tool
         else ""
     )
@@ -426,21 +537,28 @@ def _execute_tool_calls(
     base_config: SimulationConfig,
     historical_df: pl.DataFrame | None,
 ) -> list[tuple[dict[str, Any], str]]:
-    """Runs requested `simulate_what_if` calls locally and returns (result_dict, markdown) pairs."""
+    """Runs requested local Polars tools and returns `(result_dict, markdown)` pairs."""
     executed: list[tuple[dict[str, Any], str]] = []
     for call in tool_calls:
         fn = call.get("function")
-        if not isinstance(fn, dict) or fn.get("name") != "simulate_what_if":
+        if not isinstance(fn, dict):
             continue
+        fn_name = str(fn.get("name", ""))
         raw_args = fn.get("arguments", {})
         if isinstance(raw_args, str):
             try:
                 raw_args = json.loads(raw_args)
             except json.JSONDecodeError:
                 raw_args = {}
-        overrides = raw_args if isinstance(raw_args, dict) else {}
-        result = run_what_if_simulation(base_config, overrides, historical_df=historical_df)
-        executed.append((result, _format_tool_result_markdown(result)))
+        args = raw_args if isinstance(raw_args, dict) else {}
+
+        if fn_name == "simulate_what_if":
+            result = run_what_if_simulation(base_config, args, historical_df=historical_df)
+            executed.append((result, _format_tool_result_markdown(result)))
+        elif fn_name == "solve_safe_monthly_withdrawal":
+            executed.append(_run_solver_tool(base_config, args, historical_df))
+        elif fn_name == "run_sensitivity_scan":
+            executed.append(_run_sensitivity_tool(base_config, historical_df))
     return executed
 
 
@@ -495,7 +613,7 @@ def stream_cot_sr(  # noqa: PLR0913
         Structured chunks with "type" (thought, reflection, response, tool_result)
         and "content".
     """
-    tools = [WHAT_IF_TOOL_SCHEMA] if base_config is not None else None
+    tools = ALL_POLARS_TOOLS if base_config is not None else None
     messages = _build_chat_messages(prompt, stats, chat_history, has_tool=tools is not None)
     fallback_messages = _build_chat_messages(prompt, stats, chat_history, has_tool=False)
     pending_tool_calls: list[dict[str, Any]] = []
@@ -759,7 +877,7 @@ async def astream_cot_sr(  # noqa: PLR0913
     client: httpx.AsyncClient | None = None,
 ) -> AsyncGenerator[dict[str, str], None]:
     """Asynchronously streams CoT/SR/What-If/Response chunks via httpx `/api/chat`."""
-    tools = [WHAT_IF_TOOL_SCHEMA] if base_config is not None else None
+    tools = ALL_POLARS_TOOLS if base_config is not None else None
     messages = _build_chat_messages(prompt, stats, chat_history, has_tool=tools is not None)
     fallback_messages = _build_chat_messages(prompt, stats, chat_history, has_tool=False)
     pending_tool_calls: list[dict[str, Any]] = []
