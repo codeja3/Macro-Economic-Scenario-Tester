@@ -24,8 +24,10 @@ src/mest/
 │
 ├── core/
 │   ├── __init__.py
+│   ├── cashflows.py         # Structured CashFlowEvent model & vectorized monthly cash-flow builders
+│   ├── crises.py            # Named historical crisis catalog & single-cohort replay overlays
 │   ├── data_loader.py       # Historical CPI, S&P 500, 10-Yr Treasury ingestion & validation
-│   ├── simulator.py         # Vectorized Monte Carlo, block bootstrap, rolling cohorts & percentiles
+│   ├── simulator.py         # Vectorized Monte Carlo, block bootstrap, rolling cohorts, guardrails & percentiles
 │   └── solver.py            # Binary-search safe bridge withdrawal solver
 │
 ├── llm/
@@ -42,6 +44,7 @@ src/mest/
         ├── __init__.py
         ├── sidebar.py       # Left drawer sliders, 3-mode selector, filtered Ollama model dropdown
         ├── metrics.py       # 5 KPI cards + rolling-cohort worst/best banner
+        ├── planning.py      # Multi-stream Cash-Flow Timeline + Dynamic Spending Guardrails cards
         ├── workbench.py     # Safe Bridge Withdrawal Solver + Side-by-Side Scenario Comparison
         └── analyst.py       # Baseline narrative + live async streaming CoT/SR/What-If chat frame
 
@@ -99,6 +102,10 @@ class SimulationConfig:
     num_paths: int = 10000
     equity_weight: float = 0.60                # S&P 500 weight in historical modes (0.0 - 1.0); bond weight = 1 - equity_weight
     bootstrap_block_size_months: int = 12      # Contiguous block length (1 - 60 months) for historical_bootstrap
+    cash_flows: tuple[CashFlowEvent, ...] = () # Optional multi-stream incomes/expenses & lumpy events
+    guardrail_enabled: bool = False            # Enable Guyton-Klinger drawdown spending guardrails
+    guardrail_drawdown_threshold: float = 0.20 # Trigger cut when real balance < (1 - threshold) * starting_principal (0.05 - 0.80)
+    guardrail_withdrawal_cut: float = 0.10     # Fractional reduction to base withdrawal while triggered (0.0 - 0.50)
 ```
 
 #### Fail-Fast Validation Contract (`SimulationConfig.__post_init__` & `run_simulation`)
@@ -110,6 +117,8 @@ class SimulationConfig:
 - `volatility_annual >= 0.0`, `mean_return_annual > -1.0`, `inflation_annual > -1.0`.
 - `0.0 <= equity_weight <= 1.0`.
 - `1 <= bootstrap_block_size_months <= 60`.
+- `0.05 <= guardrail_drawdown_threshold <= 0.80` and `0.0 <= guardrail_withdrawal_cut <= 0.50`.
+- Every `CashFlowEvent` in `cash_flows` must have non-empty `name`, `kind in ("income", "expense")`, finite `monthly_amount > 0.0`, and `1 <= start_month <= end_month`.
 - `simulation_mode` must be `"stochastic"`, `"historical_bootstrap"`, or `"historical_rolling"`.
 - In historical modes, `historical_df` must be non-empty, contain `sp500_tr_return`, `cpi_index`, and `treasury_10yr_yield`, have no nulls/`NaN`/`Inf`, and have all values $> -1.0$.
 - In `"historical_rolling"` mode, `historical_df` must also contain `"date"` and have `height >= simulation_duration_months`.
@@ -132,6 +141,8 @@ class SimulationResults:
     worst_cohort_start_date: str | None = None  # Populated in historical_rolling mode
     best_cohort_start_date: str | None = None   # Populated in historical_rolling mode
     num_evaluated_paths: int = 0                # Actual number of simulated/historical paths evaluated
+    average_spending_cut_pct: float = 0.0       # Mean % reduction in base withdrawal from guardrails (0.0 when disabled)
+    pct_paths_guardrail_triggered: float = 0.0  # Fraction [0.0, 1.0] of paths triggering guardrails at least once
 ```
 
 #### Simulation Engine Algorithm (Real-Return Deflation)
@@ -170,6 +181,12 @@ class SolverResult:
     feasible: bool
 ```
 `solve_safe_bridge_withdrawal(config, target_success=0.90, historical_df=None, tolerance=50.0, max_iterations=20) -> SolverResult` performs deterministic binary search over `bridge_monthly_withdrawal` in `[0.0, upper_bound]` (holding `seed` and all other parameters constant) to find the maximum monthly bridge withdrawal achieving `success_probability >= target_success`. If even `$0` bridge withdrawal fails to achieve `target_success`, `feasible=False` and `max_bridge_monthly_withdrawal=0.0`.
+
+### 2.4. Multi-Stream Cash Flows & Named Historical Crisis Overlays (`cashflows.py`, `crises.py`)
+- **`CashFlowEvent` (`src/mest/core/cashflows.py`)**: Frozen dataclass with `name`, `kind` (`"income" | "expense"`), `monthly_amount > 0`, `1 <= start_month <= end_month` (where `start_month == end_month` models a one-time lump sum), and `inflation_adjusted: bool = True`. Nominal (non-COLA) events are deflated along each simulated path by cumulative monthly inflation $\prod_{k=1}^{t}(1 + \pi_k)$.
+- **Dynamic Spending Guardrails**: When `guardrail_enabled=True`, whenever a path's real balance at the start of month $t$ is strictly below `(1 - guardrail_drawdown_threshold) * starting_principal` (and $> 0$), that month's base portfolio withdrawal is trimmed by `guardrail_withdrawal_cut`, automatically restoring when balance recovers above the floor. Named `CashFlowEvent` items are not altered by guardrails.
+- **Named Historical Crisis Overlays (`src/mest/core/crises.py`)**: Curated catalog of iconic U.S. historical market regimes (`1929_depression`, `1966_stagflation`, `1973_oil_shock`, `2000_dotcom`, `2008_gfc`). `run_crisis_overlays(config, historical_df, crisis_ids)` replays the exact user plan (withdrawals, cash flows, guardrails, equity weight, CPI deflation) starting on each crisis date up to `min(simulation_duration_months, available_months)` and returns `list[CrisisOverlayResult]` for direct overlay on the Plotly Percentile Fan Chart.
+- **Opt-In Local Plan JSON (`AppState.to_plan_dict` / `from_plan_dict`)**: Schema-versioned (`schema_version = 1`) pure-Python JSON serialization allowing users to export/import plans locally via browser download/upload while keeping live session state strictly in RAM.
 
 ---
 
@@ -294,6 +311,14 @@ The project is built in seven discrete, incremental phases adhering strictly to 
   - Native async `httpx` streaming (`astream_analysis`, `astream_cot_sr`, `adecompose_query`, `afetch_ollama_models`) in `src/mest/llm/orchestrator.py`.
   - Pure-Python Plotly figure builders (`build_percentile_fan_figure`, `build_sample_paths_figure`) and LRU/TTL caching in `state.py`.
   - Headless NiceGUI `User` UI tests (`tests/test_ui.py`) + unit tests (`tests/test_ui_state_charts.py`), removal of `streamlit`/`altair`/`dashboard.py`, updated docs, and clean `pip-audit` / `ruff` / `mypy` / `bandit` gates.
+
+### Phase 8: Cash-Flow Timeline, Dynamic Guardrails, Crisis Overlays & Local Plan JSON (SDD/TDD)
+- **Goal**: Elevate MEST to a personalized pro-grade planning workbench with multi-stream COLA/nominal cash flows, Guyton–Klinger drawdown spending guardrails, named historical crisis overlays on the fan chart, and opt-in local `.json` plan export/import.
+- **Deliverables**:
+  - `src/mest/core/cashflows.py` (`CashFlowEvent` + vectorized real/nominal monthly cash-flow builders) and guardrail support in `src/mest/core/simulator.py`.
+  - `src/mest/core/crises.py` (5 named historical crisis presets + `run_crisis_overlays()`).
+  - Crisis overlay traces in `src/mest/ui/charts.py` and schema-versioned `.json` plan export/import in `src/mest/ui/state.py`.
+  - Airy light-theme NiceGUI UI components (`src/mest/ui/components/planning.py`, crisis toggles in `app.py`, Save/Load Plan header actions) with full TDD coverage across core, chart, state, and headless NiceGUI tests.
 
 ---
 

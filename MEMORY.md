@@ -65,3 +65,10 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
   - **Native Async `httpx` Streaming:** Added `httpx.AsyncClient` streaming (`astream_analysis`, `afetch_ollama_models`) alongside the existing synchronous API so Ollama streams token-by-token without blocking NiceGUI's event loop.
   - **SRP UI Modularization:** Decomposed the monolithic `dashboard.py` into `ui/app.py`, `ui/state.py`, `ui/charts.py`, and `ui/components/{sidebar,metrics,workbench,analyst}.py`, keeping per-client state strictly in RAM and zero external CDN/font dependencies.
   - **Airy Light-Theme Redesign & Zero-CVE Cutover:** Styled the NiceGUI shell and Plotly charts with an airy light editorial aesthetic (alabaster `#F7F9FC` canvas, elevated white cards, status-badged KPIs, monochrome Material icons, top nav bar, and frosted bottom chat footer). Removing `streamlit` and `altair` eliminated 12 transitive packages and brought production `pip-audit` vulnerabilities to 0.
+
+### Phase 8: Cash-Flow Timeline, Dynamic Guardrails, Crisis Overlays & Local Plan JSON
+- **Decisions & Justifications:**
+  - **Multi-Stream COLA & Nominal Cash Flows (`core/cashflows.py`):** Added immutable `CashFlowEvent` tuples to `SimulationConfig` so Social Security, pensions, mortgages, and lump-sum events compile into vectorized monthly net withdrawals without breaking `lru_cache` hashing.
+  - **Guyton–Klinger Drawdown Guardrails:** Implemented optional real-balance drawdown spending trims on discretionary base withdrawals (leaving fixed/contractual `CashFlowEvent` items untouched) and surfaced `average_spending_cut_pct` and `pct_paths_guardrail_triggered`.
+  - **Named Historical Crisis Overlays (`core/crises.py`):** Added 5 iconic historical crisis cohorts (1929 Great Depression, 1966 Stagflation, 1973 Oil Shock, 2000 Dot-Com, 2008 GFC) replayed with the user's exact cash flows and guardrails and plotted directly on the Plotly fan chart.
+  - **Opt-In Local JSON Persistence:** Added schema-versioned `to_plan_dict()` / `from_plan_dict()` browser download/upload so users can save/restore complex plans locally while keeping live app state strictly in RAM.

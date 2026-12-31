@@ -23,7 +23,7 @@ Standard decumulation calculators rely on deterministic, linear return assumptio
 ### 4.2. Reactive Frontend Interface
 **Framework:** NiceGUI (FastAPI/Uvicorn + Vue/Quasar) with Plotly visualizations, running purely locally (`uv run mest`).
 
-**Input Controls:** Sidebar toggles and sliders for portfolio starting value, bridge duration, withdrawal rates, and macroeconomic assumptions (volatility, mean return, inflation, equity allocation, block size). All technical inputs must include inline definitions/tooltips to assist users without an economics background.
+**Input Controls:** Sidebar toggles and sliders for portfolio starting value, bridge duration, withdrawal rates, and macroeconomic assumptions (volatility, mean return, inflation, equity allocation, block size), plus a structured Cash-Flow & Lumpy Events timeline (COLA-indexed or fixed nominal), optional bear-market Spending Guardrails, Named Historical Crisis overlays, and opt-in local `.json` plan export/import. All technical inputs must include inline definitions/tooltips to assist users without an economics background.
 
 **Visualizations:** Render decumulation paths and percentile fan charts dynamically with Plotly. The UI must clearly highlight strategy failures (principal depletion) and update smoothly via event-driven WebSocket bindings without full-engine recalculation overhead.
 
