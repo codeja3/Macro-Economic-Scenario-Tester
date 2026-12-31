@@ -48,11 +48,13 @@ The sidebar contains all parameters to configure your portfolio planning and sim
 ### 📊 Macroeconomic Parameters
 * **Simulation Mode:**
   * **Monte Carlo Stochastic:** Generates random future returns from an unbiased arithmetic-mean lognormal distribution, deflated monthly by expected inflation into real returns.
-  * **Historical Bootstrap:** Randomly samples paired months with replacement from actual U.S. stock (S&P 500 total return), 10-Year Treasury yields, and CPI inflation dating back to **1871**, deflated by historical CPI into real returns.
+  * **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (default `12` months) with replacement from paired U.S. stock (S&P 500 total return), 10-Year Treasury yields, and CPI inflation dating back to **1871**, preserving real crash streaks and inflation waves.
+  * **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since **1871** for your chosen horizon, displaying the exact **Worst** and **Best** cohort start dates.
 * **Expected Annual Portfolio Return (%):** *(Stochastic only)* The expected arithmetic nominal annual return of your portfolio.
 * **Expected Annual Portfolio Volatility (%):** *(Stochastic only)* The annual fluctuation (risk) of returns. Higher volatility represents greater **Sequence of Returns Risk (SORR)**—the risk that market drops occur early in retirement, permanently depleting your principal.
 * **Expected Annual Inflation (%):** *(Stochastic only)* The annual inflation rate used to deflate nominal returns into real purchasing power.
-* **Equity Allocation (% S&P 500):** *(Historical Bootstrap only)* Percentage allocated to S&P 500 equities (default **60%**, with the remaining **40%** allocated to 10-Year U.S. Treasury yields). Empirical annualized return, volatility, and inflation for the chosen mix are passed automatically to the regime classifier and AI Scenario Analyst.
+* **Equity Allocation (% S&P 500):** *(Historical modes)* Percentage allocated to S&P 500 equities (default **60%**, with the remaining **40%** allocated to 10-Year U.S. Treasury yields). Empirical annualized return, volatility, and inflation for the chosen mix are passed automatically to the regime classifier and AI Scenario Analyst.
+* **Bootstrap Block Size (Months):** *(Historical Bootstrap only)* Length of contiguous historical blocks (`1–60` months, default `12`). Setting `1` samples independent single months.
 
 ### 🛠️ Advanced Settings
 * **Number of Paths:** The number of simulated lifetimes. Default is `10,000`. Higher numbers provide more stable probability outputs.
@@ -72,20 +74,19 @@ At the top of the screen, five metrics summarize your portfolio's performance:
 4. **Best 10% Balance:** The 90th percentile outcome. Represents a highly favorable market boom.
 5. **Avg Failure Month:** The average month at which depleted portfolios hit $0 (calculated only for paths that failed). Helps identify how early your money might run out.
 
-### 📉 Simulation Paths Chart
-The **Real Portfolio Value Over Time** section plots 100 sample portfolio lifetimes:
-* **Blue Lines:** Successful paths where your money lasted the entire duration.
-* **Red Lines:** Depleted paths where the portfolio hit $0.
-* **Interactivity:** You can scroll to zoom in/out on the chart, click and drag to pan, and double-click to reset the view.
+### 📉 Real Portfolio Trajectory & Decision Workbench
+* **Chart View Toggle:** Switch between the default **Percentile Fan Chart** (`P10–P90` outer band, `P25–P75` inner band, solid cyan `P50` median, dashed red `P10` downside) and **100 Sample Paths** (blue surviving paths vs. red depleted paths). Scroll to zoom, drag to pan, double-click to reset.
+* **🎯 Safe Bridge Withdrawal Solver:** Choose a **Target Success Probability (%)** (default `90%`) and click **Solve Max Safe Bridge Spend** to find the highest sustainable real monthly bridge withdrawal for your current settings.
+* **📌 Side-by-Side Scenario Comparison:** Label and click **Pin Current Scenario** (up to 3 scenarios kept in RAM) to compare survival rates and median ending balances with exact deltas against your active sliders.
 
 ---
 
 ## 5. Using the AI Scenario Analyst
 
-Directly below the Simulation Paths chart is the **AI Scenario Analyst** section and the **Chat with LLM Analyst** frame (with the chat input pinned at the bottom of the screen).
+Directly below the Decision Workbench is the **AI Scenario Analyst** section and the **Chat with LLM Analyst** frame (with the chat input pinned at the bottom of the screen).
 
 > [!NOTE]
-> You can choose which model to use via the **AI Analyst Model** dropdown under **🛠️ Advanced Settings** in the sidebar. This list is populated dynamically from your locally running Ollama instance. If Ollama is offline, a warning will be displayed, and you can manually type a model name.
+> Choose your model via **AI Analyst Model** under **🛠️ Advanced Settings** in the sidebar. Embedding-only models (such as `bge-m3` or `qwen3-embedding`) are filtered out automatically. When you ask a "what-if" question in chat, tool-capable models can invoke MEST's local Polars engine (`simulate_what_if`) and display a **🧮 Verified Polars What-If** summary directly inside the reply.
 
 ### 🚀 Running the Baseline Analysis
 1. Click the **"Run AI Scenario Analysis"** button.
