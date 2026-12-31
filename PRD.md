@@ -41,7 +41,7 @@ Standard decumulation calculators rely on deterministic, linear return assumptio
 ## 5. Engineering & Methodological Constraints
 * **Strict TDD:** Tests must be written and executed before implementation code. No exceptions.
 
-* **Component Isolation:** The Polars data engine must be 100% decoupled from the Streamlit UI, ensuring tests can run instantly offline without invoking the UI layer.
+* **Component Isolation:** The Polars data engine must be 100% decoupled from the NiceGUI UI, ensuring tests can run instantly offline without invoking the UI layer.
 
 * **Mocking:** All API/subprocess calls to the local Ollama LLM must be mocked in the testing suite to ensure fast, reliable routine CI/CD runs and prevent test suite latency.
 

@@ -83,7 +83,7 @@ Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your browser.
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & RAM state, scripts, and headless NiceGUI `User` UI flows:
+The project is backed by an offline test suite (77 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & RAM state, scripts, and headless NiceGUI `User` UI flows (95–97% core engine branch coverage, 0 `ruff`/`mypy --strict`/`bandit`/`deptry`/`pip-audit` issues):
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts

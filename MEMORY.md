@@ -8,7 +8,7 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
 - **Language:** Python
 - **Package Manager:** `uv`
 - **Testing Framework:** `pytest`
-- **Architecture:** Polars (Data Engine) + Streamlit (UI) + Ollama (Local LLM Reasoning via CoT/Self-Reflection)
+- **Architecture:** Polars (Data Engine) + NiceGUI & Plotly (UI) + Async `httpx` Ollama (Local LLM Reasoning via CoT/Self-Reflection & Tool Calling)
 
 ## Development Phases
 
@@ -64,3 +64,4 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
   - **Clean Replacement of Streamlit/Altair with NiceGUI/Plotly:** Chose NiceGUI for true event-driven WebSocket reactivity (eliminating full-script reruns), native FastAPI/asyncio non-blocking LLM streaming, and future Boldin-grade multipage scalability; chose Plotly (`plotly.graph_objects`) for Python-native interactive charts.
   - **Native Async `httpx` Streaming:** Added `httpx.AsyncClient` streaming (`astream_analysis`, `afetch_ollama_models`) alongside the existing synchronous API so Ollama streams token-by-token without blocking NiceGUI's event loop.
   - **SRP UI Modularization:** Decomposed the monolithic `dashboard.py` into `ui/app.py`, `ui/state.py`, `ui/charts.py`, and `ui/components/{sidebar,metrics,workbench,analyst}.py`, keeping per-client state strictly in RAM and zero external CDN/font dependencies.
+  - **Airy Light-Theme Redesign & Zero-CVE Cutover:** Styled the NiceGUI shell and Plotly charts with an airy light editorial aesthetic (alabaster `#F7F9FC` canvas, elevated white cards, status-badged KPIs, monochrome Material icons, top nav bar, and frosted bottom chat footer). Removing `streamlit` and `altair` eliminated 12 transitive packages and brought production `pip-audit` vulnerabilities to 0.

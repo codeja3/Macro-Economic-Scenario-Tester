@@ -35,7 +35,7 @@ src/mest/
 │
 └── ui/
     ├── __init__.py
-    ├── app.py               # NiceGUI entrypoint (`uv run mest`), dark theme, offline CSS
+    ├── app.py               # NiceGUI entrypoint (`uv run mest`), airy light theme, offline CSS
     ├── state.py             # Per-client RAM-only AppState + LRU simulation & TTL Ollama caches
     ├── charts.py            # Pure-Python Plotly figure builders (fan chart & 100 sample paths)
     └── components/
@@ -217,7 +217,7 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 - **Framework & Launch**: Built with **NiceGUI** (`uv run mest`, binding locally to `127.0.0.1:8501`) with a clean SRP layout (`app.py`, `state.py`, `charts.py`, and `components/`). Replaces Streamlit and Altair cleanly.
 - **Controls (`components/sidebar.py`)**: Left drawer with debounced sliders/selects for starting balance, simulation duration, bridge duration (clamped to simulation duration), bridge & post-bridge withdrawals, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
 - **Charts (`charts.py` — Plotly)**:
-  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / Median / dashed `P10`)** built as pure-Python `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted).
+  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted).
   - Worst/best historical cohort callout banner in `historical_rolling` mode.
 - **Workbench Features (`components/workbench.py`)**:
   - **Safe Bridge Withdrawal Solver**: Target success probability slider + async button running `solve_safe_bridge_withdrawal()` off the event loop via `nicegui.run.io_bound`.
@@ -288,7 +288,7 @@ The project is built in seven discrete, incremental phases adhering strictly to 
   - Full TDD coverage across `test_core.py`, `test_llm.py`, `test_ui.py`, and `test_integration.py` with `ruff`, `mypy --strict`, and `bandit` green.
 
 ### Phase 7: NiceGUI + Plotly + Async `httpx` Migration (SDD/TDD)
-- **Goal**: Replace Streamlit and Altair cleanly with a modular NiceGUI + Plotly reactive frontend backed by native `httpx.AsyncClient` Ollama streaming, keeping zero external network calls and 95%+ test coverage.
+- **Goal**: Replace Streamlit and Altair cleanly with a modular, airy light-theme NiceGUI + Plotly reactive frontend backed by native `httpx.AsyncClient` Ollama streaming, keeping zero external network calls and 95%+ core engine test coverage.
 - **Deliverables**:
   - Modular UI package (`src/mest/ui/app.py`, `state.py`, `charts.py`, `components/{sidebar,metrics,workbench,analyst}.py`) and `uv run mest` CLI script entrypoint.
   - Native async `httpx` streaming (`astream_analysis`, `astream_cot_sr`, `adecompose_query`, `afetch_ollama_models`) in `src/mest/llm/orchestrator.py`.
