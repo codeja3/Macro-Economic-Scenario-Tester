@@ -58,3 +58,20 @@ def test_process_historical_data_without_unused_earnings_column() -> None:
     assert clean_df.iloc[0]["cpi_index"] == pytest.approx(0.01, rel=1e-9)
     # 4.0 / 100 = 0.04
     assert clean_df.iloc[0]["treasury_10yr_yield"] == pytest.approx(0.04, rel=1e-9)
+
+
+def test_extract_shiller_xls_url_handles_protocol_relative_and_https_links() -> None:
+    """Verifies shillerdata.com HTML parser extracts HTTPS ie_data.xls URLs cleanly."""
+    proto_rel_html = (
+        '<a href="//img1.wsimg.com/blobby/go/abc/downloads/123/ie_data.xls?ver=999">Data</a>'
+    )
+    assert (
+        dhd.extract_shiller_xls_url(proto_rel_html)
+        == "https://img1.wsimg.com/blobby/go/abc/downloads/123/ie_data.xls?ver=999"
+    )
+
+    https_html = '<a href="https://example.org/data/ie_data.xls">Data</a>'
+    assert dhd.extract_shiller_xls_url(https_html) == "https://example.org/data/ie_data.xls"
+
+    with pytest.raises(ValueError, match=r"ie_data\.xls"):
+        dhd.extract_shiller_xls_url("<html><body>No spreadsheet here</body></html>")

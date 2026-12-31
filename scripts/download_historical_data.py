@@ -1,16 +1,48 @@
 """Script to download and parse historical macroeconomic data.
 
-This script fetches Robert Shiller's U.S. Stock Markets historical dataset,
-extracts and calculates the S&P 500 total return (monthly), CPI monthly change
-(inflation), and 10-Year Treasury yield, and saves them to a CSV file.
+This script discovers and fetches Robert Shiller's latest U.S. Stock Markets
+historical dataset from `https://shillerdata.com/`, extracts and calculates
+S&P 500 total return (monthly), CPI monthly change (inflation), and 10-Year
+Treasury yield, and saves them to `data/historical_regimes.csv`.
 """
 
 import io
 from pathlib import Path
+import re
 
 from loguru import logger
 import pandas as pd
 import requests
+
+SHILLER_PORTAL_URL = "https://shillerdata.com/"
+_XLS_LINK_RE = re.compile(r"(?:https:)?//[^\s\"'<>]+ie_data\.xls[^\s\"'<>]*", re.IGNORECASE)
+
+
+def extract_shiller_xls_url(portal_html: str) -> str:
+    """Extracts the HTTPS `ie_data.xls` download URL from `shillerdata.com` HTML.
+
+    Args:
+        portal_html: Raw HTML fetched from `https://shillerdata.com/`.
+
+    Returns:
+        Normalized HTTPS URL pointing to the latest `ie_data.xls` workbook.
+
+    Raises:
+        ValueError: If no `ie_data.xls` link is found in the HTML.
+    """
+    match = _XLS_LINK_RE.search(portal_html)
+    if not match:
+        raise ValueError("Could not locate an 'ie_data.xls' download URL in Shiller portal HTML.")
+    raw_url = match.group(0)
+    return f"https:{raw_url}" if raw_url.startswith("//") else raw_url
+
+
+def discover_shiller_xls_url(portal_url: str = SHILLER_PORTAL_URL) -> str:
+    """Fetches `shillerdata.com` over HTTPS and resolves the latest `ie_data.xls` URL."""
+    logger.info("Discovering latest Shiller dataset URL from {}...", portal_url)
+    response = requests.get(portal_url, timeout=30)
+    response.raise_for_status()
+    return extract_shiller_xls_url(response.text)
 
 
 def float_to_date_str(val: float) -> str:
@@ -93,11 +125,11 @@ def process_historical_data(df: pd.DataFrame) -> pd.DataFrame:
 
 def main() -> None:
     """Main execution function for the script."""
-    shiller_url = "https://www.econ.yale.edu/~shiller/data/ie_data.xls"
     output_path = Path(__file__).resolve().parents[1] / "data" / "historical_regimes.csv"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
+        shiller_url = discover_shiller_xls_url()
         raw_df = download_and_parse_shiller_data(shiller_url)
         clean_df = process_historical_data(raw_df)
 
