@@ -56,3 +56,12 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 7.4**: Implement NiceGUI shell (`src/mest/ui/app.py`), `components/sidebar.py`, and `components/metrics.py` with headless NiceGUI `User` TDD tests.
 - [x] **Task 7.5**: Implement `components/workbench.py` (Solver + Side-by-Side Scenario Comparison) and `components/analyst.py` (Baseline Narrative + async streaming CoT/SR/What-If chat + pinned footer input) with headless `User` TDD tests.
 - [x] **Task 7.6**: Clean cutover — remove legacy `src/mest/ui/dashboard.py`, drop `streamlit` and `altair` from `pyproject.toml`, re-lock `uv.lock`, update `README.md`/`MANUAL.md`, and verify all test, coverage, lint, typing, and security gates on `phase-7-nicegui-migration`.
+
+## Phase 8: Cash-Flow Timeline, Dynamic Guardrails, Crisis Overlays & Local Plan JSON (SDD/TDD)
+- [x] **Task 8.1**: Lock Phase 8 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, and `MEMORY.md` on branch `phase-8-cashflows-guardrails-crises`.
+- [x] **Task 8.2**: Implement `CashFlowEvent` (`src/mest/core/cashflows.py`) and vectorized cash-flow + dynamic drawdown guardrail mechanics in `src/mest/core/simulator.py` with TDD unit & SLA tests.
+- [x] **Task 8.3**: Implement named historical crisis catalog & replay engine (`src/mest/core/crises.py`) with TDD unit tests covering full & partial horizons, equity weights, cash flows, and guardrails.
+- [x] **Task 8.4**: Add schema-versioned `.json` plan export/import + crisis state in `src/mest/ui/state.py` and crisis overlay traces in `src/mest/ui/charts.py` with TDD unit tests.
+- [x] **Task 8.5**: Build NiceGUI Phase 8 UI (`components/planning.py`, crisis overlay toggles & summary badges on trajectory card, header Export/Import Plan actions, AI stats payload enrichment) with headless `User` tests.
+- [x] **Task 8.6**: Update `README.md`, `MANUAL.md`, and `MEMORY.md` and run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`).
+- [x] **Task 8.7**: Remove redundant hardcoded bridge-period parameters (`bridge_duration_months`, `bridge_monthly_withdrawal`, `post_bridge_monthly_withdrawal`) in favor of unified `Base Monthly Spending` (`monthly_withdrawal`) + structured `CashFlowEvent` streams across core engine, solver (`solve_safe_monthly_withdrawal`), LLM tool schema, NiceGUI UI, tests, and docs.

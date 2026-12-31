@@ -33,9 +33,7 @@ def test_integration_data_engine_and_classifier() -> None:
     # 2. Configure and run a historical bootstrap simulation
     config = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=8000.0,
-        post_bridge_monthly_withdrawal=4000.0,
+        monthly_withdrawal=5000.0,
         simulation_duration_months=360,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -64,9 +62,7 @@ def test_integration_full_analyst_pipeline() -> None:
     # Create realistic simulation results
     mock_stats = {
         "starting_principal": 1_000_000.0,
-        "bridge_duration_months": 60,
-        "bridge_monthly_withdrawal": 8000.0,
-        "post_bridge_monthly_withdrawal": 4000.0,
+        "monthly_withdrawal": 5000.0,
         "simulation_duration_months": 360,
         "simulation_mode": "stochastic",
         "success_probability": 0.88,

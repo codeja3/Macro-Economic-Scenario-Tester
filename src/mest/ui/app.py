@@ -2,7 +2,8 @@
 
 Serves a privacy-first, local-only, airy light-theme reactive decumulation
 workbench with zero external font/CDN imports, pure-Python Plotly figures,
-and native async Ollama streaming via `httpx`.
+named historical crisis overlays, opt-in local JSON plan export/import, and
+native async Ollama streaming via `httpx`.
 """
 
 from collections.abc import Callable
@@ -10,15 +11,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
-from nicegui import ui
+from nicegui import events, ui
 import polars as pl
 
+from mest.core.crises import HISTORICAL_CRISES, CrisisOverlayResult, run_crisis_overlays
 from mest.core.data_loader import DataLoaderError
 from mest.core.simulator import SimulationConfig, SimulationResults
 from mest.llm.orchestrator import afetch_ollama_models
 from mest.ui.charts import build_percentile_fan_figure, build_sample_paths_figure
 from mest.ui.components.analyst import build_analyst_and_chat
 from mest.ui.components.metrics import render_metrics_section
+from mest.ui.components.planning import render_planning_section
 from mest.ui.components.sidebar import build_sidebar
 from mest.ui.components.workbench import render_workbench_section
 from mest.ui.state import MODE_LABELS, AppState, get_cached_simulation, get_historical_data
@@ -45,8 +48,41 @@ body, .q-page, .nicegui-content {
 """
 
 
-def _render_trajectory_section(state: AppState, results: SimulationResults) -> None:
-    """Renders the elevated white Portfolio Trajectory Plotly card, toggle, and math guide."""
+def _render_crisis_summary_strip(overlays: list[CrisisOverlayResult]) -> None:
+    """Renders compact outcome badges for each active historical crisis overlay."""
+    if not overlays:
+        return
+    with ui.row().classes("w-full gap-2 flex-wrap pt-1"):
+        for ov in overlays:
+            badge_cls = (
+                "bg-emerald-50 border-emerald-200 text-emerald-900"
+                if ov.survived
+                else "bg-rose-50 border-rose-200 text-rose-900"
+            )
+            outcome = (
+                f"Survived · ${ov.ending_balance:,.0f}"
+                if ov.survived
+                else f"Depleted Mo {ov.failure_month}"
+            )
+            partial_note = f" · {ov.evaluated_months}m data" if ov.is_partial else ""
+            with ui.row().classes(
+                f"items-center gap-2 border rounded-xl px-3 py-1.5 text-xs mest-num {badge_cls}"
+            ):
+                ui.html(
+                    f'<span style="display:inline-block;width:9px;height:9px;'
+                    f'border-radius:9999px;background:{ov.color};"></span>'
+                )
+                ui.label(f"{ov.label} ({ov.start_date}):").classes("font-semibold")
+                ui.label(f"{outcome}{partial_note}")
+
+
+def _render_trajectory_section(
+    state: AppState,
+    config: SimulationConfig,
+    results: SimulationResults,
+    hist_df: pl.DataFrame,
+) -> None:
+    """Renders the elevated white Portfolio Trajectory Plotly card, crisis overlays, and math guide."""
     with ui.card().classes("w-full mest-surface p-6 gap-3"):
         with ui.row().classes("w-full justify-between items-center flex-wrap gap-3"):
             with ui.column().classes("gap-0"):
@@ -73,8 +109,10 @@ def _render_trajectory_section(state: AppState, results: SimulationResults) -> N
         @ui.refreshable
         def render_chart() -> None:
             if state.chart_view == "Percentile Fan Chart" and results.monthly_percentiles:
-                fig = build_percentile_fan_figure(results)
+                overlays = run_crisis_overlays(config, hist_df, tuple(state.selected_crises))
+                fig = build_percentile_fan_figure(results, crisis_overlays=overlays)
                 ui.plotly(fig).classes("w-full")
+                _render_crisis_summary_strip(overlays)
                 ui.label(
                     f"Shaded bands show P10-P90 (outer) and P25-P75 (inner) real-dollar envelopes "
                     f"across all {results.num_evaluated_paths:,} evaluated paths. "
@@ -84,6 +122,35 @@ def _render_trajectory_section(state: AppState, results: SimulationResults) -> N
                 fig = build_sample_paths_figure(results)
                 ui.plotly(fig).classes("w-full")
 
+        @ui.refreshable
+        def render_crisis_pills() -> None:
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                ui.label("Historical Crisis Overlays:").classes(
+                    "text-xs font-medium text-slate-500"
+                )
+                for preset in HISTORICAL_CRISES:
+                    active = preset.crisis_id in state.selected_crises
+
+                    def _toggle(cid: str = preset.crisis_id) -> None:
+                        if cid in state.selected_crises:
+                            state.selected_crises.remove(cid)
+                        else:
+                            state.selected_crises.append(cid)
+                        state.chart_view = "Percentile Fan Chart"
+                        render_crisis_pills.refresh()
+                        render_chart.refresh()
+
+                    props = (
+                        "unelevated dense no-caps size=sm color=blue-7"
+                        if active
+                        else "outline dense no-caps size=sm color=slate-6"
+                    )
+                    btn = ui.button(preset.label, on_click=_toggle).props(props).classes(
+                        "rounded-full px-3 text-xs"
+                    )
+                    btn.tooltip(f"{preset.start_date} — {preset.description}")
+
+        render_crisis_pills()
         render_chart()
 
         with ui.expansion("How the math works", icon="info_outline", value=False).classes(
@@ -91,15 +158,49 @@ def _render_trajectory_section(state: AppState, results: SimulationResults) -> N
         ):
             ui.markdown(
                 "This simulator runs **vectorized, in-memory real-dollar simulations** using Polars:\n\n"
-                "1. **Withdrawal:** Deduct bridge spend if `t <= D_bridge`, else post-bridge spend (real dollars).\n"
+                "1. **Withdrawal:** Deduct base monthly spending, adjusted by active guardrails "
+                "and any COLA or fixed nominal cash-flow streams.\n"
                 "2. **Real Return:** Nominal return deflated by monthly inflation/CPI: "
                 "`R_real = (1 + R_nom) / (1 + pi) - 1`.\n"
                 "3. **Recurrence:** `S_t = max(0, (S_{t-1} - W_t) * (1 + R_real))`."
             ).classes("text-xs text-slate-600 leading-relaxed")
 
 
-def _build_header(drawer: ui.left_drawer, state: AppState) -> ui.label:
-    """Renders the crisp light top navigation bar and returns the active mode chip label."""
+def _build_header(
+    drawer: ui.left_drawer,
+    state: AppState,
+    on_plan_imported: Callable[[], Any],
+) -> ui.label:
+    """Renders the crisp light top navigation bar with opt-in Save/Load Plan actions."""
+    with ui.dialog() as load_dialog, ui.card().classes("mest-surface p-6 w-96 gap-3"):
+        ui.label("Load Saved Plan (.json)").classes("text-base font-semibold text-slate-900")
+        ui.label(
+            "Imports a locally exported MEST plan directly into browser RAM. Nothing is written to disk."
+        ).classes("text-xs text-slate-500")
+
+        async def _handle_upload(e: events.UploadEventArguments) -> None:
+            try:
+                raw_bytes = await e.file.read()
+                state.import_plan_json(raw_bytes.decode("utf-8"))
+            except (ValueError, TypeError, UnicodeDecodeError) as err:
+                ui.notify(f"Could not load plan: {err}", type="negative")
+                return
+            load_dialog.close()
+            on_plan_imported()
+            ui.notify("Plan loaded into RAM.", type="positive")
+
+        ui.upload(
+            label="Select mest-plan.json",
+            auto_upload=True,
+            max_file_size=500_000,
+            on_upload=_handle_upload,
+        ).props("accept=.json flat bordered color=blue-7").classes("w-full")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Close", on_click=load_dialog.close).props("flat no-caps color=grey-7")
+
+    def _export_plan() -> None:
+        ui.download(state.export_plan_json().encode("utf-8"), filename="mest-plan.json")
+
     with ui.header(elevated=False).classes(
         "bg-white/95 backdrop-blur border-b border-slate-200/90 text-slate-900 px-6 py-3"
     ), ui.row().classes("w-full items-center justify-between no-wrap"):
@@ -114,16 +215,22 @@ def _build_header(drawer: ui.left_drawer, state: AppState) -> ui.label:
                 ui.label("Macro-Economic Scenario Tester").classes(
                     "text-xs font-medium text-slate-400 hidden sm:inline"
                 )
-        with ui.row().classes("items-center gap-2"):
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            ui.button("Save Plan", icon="download", on_click=_export_plan).props(
+                "outline dense no-caps size=sm color=slate-7"
+            ).classes("rounded-lg px-3")
+            ui.button("Load Plan", icon="upload", on_click=load_dialog.open).props(
+                "outline dense no-caps size=sm color=slate-7"
+            ).classes("rounded-lg px-3")
             mode_chip = ui.label(
                 MODE_LABELS.get(state.simulation_mode, state.simulation_mode)
             ).classes(
                 "text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200/80 "
-                "px-3 py-1 rounded-full"
+                "px-3 py-1 rounded-full hidden md:inline"
             )
             ui.label("Local-Only · RAM").classes(
                 "text-xs font-medium text-slate-500 bg-slate-100 border border-slate-200/80 "
-                "px-3 py-1 rounded-full"
+                "px-3 py-1 rounded-full hidden lg:inline"
             )
     return mode_chip
 
@@ -183,7 +290,8 @@ async def build_dashboard_page() -> None:
                 MODE_LABELS.get(config.simulation_mode, config.simulation_mode)
             )
         render_metrics_section(config, results)
-        _render_trajectory_section(state, results)
+        _render_trajectory_section(state, config, results, hist_df)
+        render_planning_section(state, results, _on_params_change)
         render_workbench_section(state, config, results, hist_df)
         ctx.notify_analyst()
 
@@ -191,13 +299,18 @@ async def build_dashboard_page() -> None:
         state.solver_result = None
         render_main_content.refresh()
 
-    drawer = build_sidebar(
+    drawer, refresh_sidebar = build_sidebar(
         state,
         hist_df,
         on_params_change=_on_params_change,
         on_model_change=ctx.notify_analyst,
     )
-    ctx.mode_chip = _build_header(drawer, state)
+
+    def _on_plan_imported() -> None:
+        refresh_sidebar()
+        render_main_content.refresh()
+
+    ctx.mode_chip = _build_header(drawer, state, _on_plan_imported)
 
     with ui.column().classes("w-full max-w-6xl mx-auto px-6 py-7 gap-7"):
         render_main_content()

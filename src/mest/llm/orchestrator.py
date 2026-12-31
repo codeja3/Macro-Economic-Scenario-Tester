@@ -47,18 +47,18 @@ _TAG_TRANSITIONS: dict[str, str] = {
 _SAFE_TAIL_LEN = max(len(tag) for tag in _TAG_TRANSITIONS) - 1
 
 _INT_OVERRIDE_FIELDS = {
-    "bridge_duration_months",
     "simulation_duration_months",
     "bootstrap_block_size_months",
 }
 _FLOAT_OVERRIDE_FIELDS = {
     "starting_principal",
-    "bridge_monthly_withdrawal",
-    "post_bridge_monthly_withdrawal",
+    "monthly_withdrawal",
     "mean_return_annual",
     "volatility_annual",
     "inflation_annual",
     "equity_weight",
+    "guardrail_drawdown_threshold",
+    "guardrail_withdrawal_cut",
 }
 
 WHAT_IF_TOOL_SCHEMA: dict[str, Any] = {
@@ -73,14 +73,9 @@ WHAT_IF_TOOL_SCHEMA: dict[str, Any] = {
             "type": "object",
             "properties": {
                 "starting_principal": {"type": "number", "description": "Starting balance in dollars"},
-                "bridge_duration_months": {"type": "integer", "description": "Bridge length in months"},
-                "bridge_monthly_withdrawal": {
+                "monthly_withdrawal": {
                     "type": "number",
-                    "description": "Real monthly withdrawal during bridge ($)",
-                },
-                "post_bridge_monthly_withdrawal": {
-                    "type": "number",
-                    "description": "Real monthly withdrawal after bridge ($)",
+                    "description": "Baseline real monthly spending ($)",
                 },
                 "simulation_duration_months": {
                     "type": "integer",

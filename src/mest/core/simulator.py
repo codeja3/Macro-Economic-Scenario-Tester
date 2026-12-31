@@ -2,7 +2,8 @@
 
 This module implements the mathematical decumulation stress-testing engine
 supporting stochastic (lognormal), circular historical block bootstrap, and
-historical rolling cohort simulation modes with real-return inflation deflation.
+historical rolling cohort simulation modes with real-return inflation deflation,
+multi-stream COLA/nominal cash flows, and dynamic spending guardrails.
 """
 
 from dataclasses import dataclass, field
@@ -11,6 +12,8 @@ from typing import Any, Literal
 
 import numpy as np
 import polars as pl
+
+from mest.core.cashflows import CashFlowEvent, build_cashflow_vectors
 
 SimulationMode = Literal["stochastic", "historical_bootstrap", "historical_rolling"]
 
@@ -27,9 +30,7 @@ class SimulationConfig:
     """Configuration parameters for the decumulation simulation."""
 
     starting_principal: float
-    bridge_duration_months: int
-    bridge_monthly_withdrawal: float
-    post_bridge_monthly_withdrawal: float
+    monthly_withdrawal: float                  # Baseline real monthly spending ($) before cash flows
     simulation_duration_months: int            # Range: 60 - 360
     simulation_mode: SimulationMode
     mean_return_annual: float                  # Arithmetic nominal annual mean (stochastic mode)
@@ -39,24 +40,29 @@ class SimulationConfig:
     num_paths: int = 10000
     equity_weight: float = 0.60
     bootstrap_block_size_months: int = 12
+    cash_flows: tuple[CashFlowEvent, ...] = ()
+    guardrail_enabled: bool = False
+    guardrail_drawdown_threshold: float = 0.20
+    guardrail_withdrawal_cut: float = 0.10
 
     def _validate_finiteness(self) -> None:
         """Ensures all floating-point parameters are finite numbers."""
         float_fields = {
             "starting_principal": self.starting_principal,
-            "bridge_monthly_withdrawal": self.bridge_monthly_withdrawal,
-            "post_bridge_monthly_withdrawal": self.post_bridge_monthly_withdrawal,
+            "monthly_withdrawal": self.monthly_withdrawal,
             "mean_return_annual": self.mean_return_annual,
             "volatility_annual": self.volatility_annual,
             "inflation_annual": self.inflation_annual,
             "equity_weight": self.equity_weight,
+            "guardrail_drawdown_threshold": self.guardrail_drawdown_threshold,
+            "guardrail_withdrawal_cut": self.guardrail_withdrawal_cut,
         }
         for name, val in float_fields.items():
             if not math.isfinite(val):
                 raise ValueError(f"Parameter '{name}' must be finite, got {val}.")
 
     def _validate_macro_bounds(self) -> None:
-        """Validates economic rate, weight, and block-size constraints."""
+        """Validates economic rate, weight, block-size, and guardrail constraints."""
         if self.volatility_annual < 0.0:
             raise ValueError("Annual volatility must be non-negative.")
         if self.mean_return_annual <= -1.0:
@@ -67,6 +73,10 @@ class SimulationConfig:
             raise ValueError("Equity weight must be between 0.0 and 1.0.")
         if self.bootstrap_block_size_months < 1 or self.bootstrap_block_size_months > 60:
             raise ValueError("Bootstrap block size must be between 1 and 60 months.")
+        if not 0.05 <= self.guardrail_drawdown_threshold <= 0.80:
+            raise ValueError("Parameter 'guardrail_drawdown_threshold' must be between 0.05 and 0.80.")
+        if not 0.0 <= self.guardrail_withdrawal_cut <= 0.50:
+            raise ValueError("Parameter 'guardrail_withdrawal_cut' must be between 0.0 and 0.50.")
 
     def __post_init__(self) -> None:
         """Validates configuration invariants immediately on construction."""
@@ -77,15 +87,8 @@ class SimulationConfig:
             raise ValueError(f"Unknown simulation mode: {self.simulation_mode}")
         if self.starting_principal < 0.0:
             raise ValueError("Starting principal must be non-negative.")
-        if self.bridge_monthly_withdrawal < 0.0 or self.post_bridge_monthly_withdrawal < 0.0:
-            raise ValueError("Monthly withdrawals must be non-negative.")
-        if (
-            self.bridge_duration_months < 0
-            or self.bridge_duration_months > self.simulation_duration_months
-        ):
-            raise ValueError(
-                "Bridge duration must be between 0 and simulation_duration_months."
-            )
+        if self.monthly_withdrawal < 0.0:
+            raise ValueError("Monthly withdrawal must be non-negative.")
         if self.num_paths < 1:
             raise ValueError("Number of paths must be at least 1.")
         self._validate_macro_bounds()
@@ -105,21 +108,14 @@ class SimulationResults:
     worst_cohort_start_date: str | None = None
     best_cohort_start_date: str | None = None
     num_evaluated_paths: int = 0
+    average_spending_cut_pct: float = 0.0
+    pct_paths_guardrail_triggered: float = 0.0
 
 
 def _validate_historical_df(
     historical_df: pl.DataFrame, require_date: bool = False
 ) -> None:
-    """Validates historical DataFrame schema, completeness, and numeric bounds.
-
-    Args:
-        historical_df: Historical regimes Polars DataFrame.
-        require_date: Whether the 'date' column is required (for rolling cohorts).
-
-    Raises:
-        ValueError: If required columns are missing, frame is empty, or values
-            contain nulls, non-finite numbers, or entries <= -1.0.
-    """
+    """Validates historical DataFrame schema, completeness, and numeric bounds."""
     required_cols = {"sp500_tr_return", "cpi_index", "treasury_10yr_yield"}
     if require_date:
         required_cols.add("date")
@@ -144,36 +140,28 @@ def _validate_historical_df(
             )
 
 
-def _compute_historical_real_returns(
+def _compute_historical_real_returns_and_cpi(
     historical_df: pl.DataFrame, equity_weight: float
-) -> np.ndarray[Any, Any]:
-    """Computes paired monthly real portfolio returns from historical data."""
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """Computes paired monthly real portfolio returns and CPI rates from historical data."""
     treasury_annual = historical_df["treasury_10yr_yield"].to_numpy()
     treasury_monthly = (1.0 + treasury_annual) ** (1.0 / 12.0) - 1.0
     sp500_monthly = historical_df["sp500_tr_return"].to_numpy()
-    cpi_monthly = historical_df["cpi_index"].to_numpy()
+    cpi_monthly = np.asarray(historical_df["cpi_index"].to_numpy(), dtype=np.float64)
 
     combined_nominal = (
         equity_weight * sp500_monthly + (1.0 - equity_weight) * treasury_monthly
     )
-    return np.asarray((1.0 + combined_nominal) / (1.0 + cpi_monthly) - 1.0, dtype=np.float64)
+    real_returns = np.asarray(
+        (1.0 + combined_nominal) / (1.0 + cpi_monthly) - 1.0, dtype=np.float64
+    )
+    return real_returns, cpi_monthly
 
 
 def compute_historical_regime_stats(
     historical_df: pl.DataFrame, equity_weight: float = 0.60
 ) -> tuple[float, float, float]:
-    """Computes empirical annualized return, volatility, and inflation from historical data.
-
-    Args:
-        historical_df: Validated Polars DataFrame with S&P 500, CPI, and Treasury data.
-        equity_weight: Portfolio allocation weight to S&P 500 equities (0.0 to 1.0).
-
-    Returns:
-        Tuple of (annualized_mean_return, annualized_volatility, annualized_inflation).
-
-    Raises:
-        ValueError: If equity_weight is invalid or historical_df fails validation.
-    """
+    """Computes empirical annualized return, volatility, and inflation from historical data."""
     if not math.isfinite(equity_weight) or equity_weight < 0.0 or equity_weight > 1.0:
         raise ValueError("Equity weight must be between 0.0 and 1.0.")
     _validate_historical_df(historical_df)
@@ -194,10 +182,13 @@ def compute_historical_regime_stats(
     return ann_return, ann_vol, ann_inflation
 
 
-def _build_return_matrix(
-    config: SimulationConfig, historical_df: pl.DataFrame | None
-) -> tuple[np.ndarray[Any, Any], list[str] | None]:
-    """Generates contiguous (M, N) real monthly return matrix and optional cohort start dates."""
+def _build_return_and_inflation_matrices(
+    config: SimulationConfig,
+    historical_df: pl.DataFrame | None,
+    *,
+    need_cum_inflation: bool,
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any] | None, list[str] | None]:
+    """Generates contiguous (M, N) real monthly returns, optional cumulative inflation, and dates."""
     m = config.simulation_duration_months
     n = config.num_paths
     rng = np.random.default_rng(config.seed)
@@ -212,7 +203,11 @@ def _build_return_matrix(
         np.exp(returns, out=returns)
         returns /= 1.0 + inflation_monthly
         returns -= 1.0
-        return returns, None
+        cum_inf = None
+        if need_cum_inflation:
+            factors = (1.0 + inflation_monthly) ** np.arange(1, m + 1, dtype=np.float64)
+            cum_inf = np.broadcast_to(factors[:, None], (m, n)).copy()
+        return returns, cum_inf, None
 
     if historical_df is None:
         raise ValueError(
@@ -221,20 +216,27 @@ def _build_return_matrix(
 
     if config.simulation_mode == "historical_bootstrap":
         _validate_historical_df(historical_df)
-        real_hist = _compute_historical_real_returns(historical_df, config.equity_weight)
+        real_hist, cpi_hist = _compute_historical_real_returns_and_cpi(
+            historical_df, config.equity_weight
+        )
         hist_len = len(real_hist)
         block_size = config.bootstrap_block_size_months
         if block_size == 1:
             indices = rng.integers(0, hist_len, size=(m, n))
-            return np.ascontiguousarray(real_hist[indices]), None
+        else:
+            num_blocks = math.ceil(m / block_size)
+            starts = rng.integers(0, hist_len, size=(num_blocks, n))
+            block_indices = (
+                starts[:, None, :] + np.arange(block_size)[None, :, None]
+            ) % hist_len
+            indices = block_indices.reshape(num_blocks * block_size, n)[:m]
 
-        num_blocks = math.ceil(m / block_size)
-        starts = rng.integers(0, hist_len, size=(num_blocks, n))
-        block_indices = (
-            starts[:, None, :] + np.arange(block_size)[None, :, None]
-        ) % hist_len
-        flat_indices = block_indices.reshape(num_blocks * block_size, n)[:m]
-        return np.ascontiguousarray(real_hist[flat_indices]), None
+        cum_inf = (
+            np.ascontiguousarray(np.cumprod(1.0 + cpi_hist[indices], axis=0))
+            if need_cum_inflation
+            else None
+        )
+        return np.ascontiguousarray(real_hist[indices]), cum_inf, None
 
     # historical_rolling: evaluate every contiguous M-month historical cohort
     _validate_historical_df(historical_df, require_date=True)
@@ -243,11 +245,18 @@ def _build_return_matrix(
             f"Historical data must contain at least {m} months for historical_rolling mode, "
             f"got {historical_df.height}."
         )
-    real_hist = _compute_historical_real_returns(historical_df, config.equity_weight)
+    real_hist, cpi_hist = _compute_historical_real_returns_and_cpi(
+        historical_df, config.equity_weight
+    )
     num_cohorts = historical_df.height - m + 1
     row_indices = np.arange(m)[:, None] + np.arange(num_cohorts)[None, :]
     cohort_dates = [str(d) for d in historical_df["date"].head(num_cohorts).to_list()]
-    return np.ascontiguousarray(real_hist[row_indices]), cohort_dates
+    cum_inf = (
+        np.ascontiguousarray(np.cumprod(1.0 + cpi_hist[row_indices], axis=0))
+        if need_cum_inflation
+        else None
+    )
+    return np.ascontiguousarray(real_hist[row_indices]), cum_inf, cohort_dates
 
 
 def _compute_monthly_percentiles(df: pl.DataFrame, m: int) -> dict[str, list[float]]:
@@ -268,48 +277,82 @@ def _compute_monthly_percentiles(df: pl.DataFrame, m: int) -> dict[str, list[flo
     }
 
 
-def run_simulation(
-    config: SimulationConfig, historical_df: pl.DataFrame | None = None
-) -> SimulationResults:
-    """Executes the decumulation simulation based on the provided configuration.
+def _simulate_balance_matrix(
+    config: SimulationConfig,
+    returns: np.ndarray[Any, Any],
+    cum_inflation: np.ndarray[Any, Any] | None,
+) -> tuple[pl.DataFrame, float, float]:
+    """Runs the vectorized monthly recurrence in-place over `returns` with cash flows and guardrails."""
+    m, n = int(returns.shape[0]), int(returns.shape[1])
+    real_cf, nom_cf = build_cashflow_vectors(config.cash_flows, m)
+    has_nominal = cum_inflation is not None and bool(np.any(nom_cf != 0.0))
 
-    Args:
-        config: Simulation parameters.
-        historical_df: Optional Polars DataFrame containing historical returns
-            (required for "historical_bootstrap" and "historical_rolling" modes).
+    month_0 = np.full(n, config.starting_principal, dtype=np.float64)
+    prev = month_0
 
-    Returns:
-        SimulationResults containing statistical metrics, percentiles, and sample paths.
+    guardrail_active = (
+        config.guardrail_enabled
+        and config.guardrail_withdrawal_cut > 0.0
+        and config.starting_principal > 0.0
+    )
+    floor = config.starting_principal * (1.0 - config.guardrail_drawdown_threshold)
+    cut_fraction = config.guardrail_withdrawal_cut
+    total_planned_base = 0.0
+    total_cut_dollars = np.zeros(n, dtype=np.float64)
+    ever_triggered = np.zeros(n, dtype=bool)
 
-    Raises:
-        ValueError: If configuration constraints are violated or historical data
-            is missing/insufficient in historical modes.
-    """
-    m = config.simulation_duration_months
-    returns, cohort_dates = _build_return_matrix(config, historical_df)
-    n = int(returns.shape[1])
+    base_w = config.monthly_withdrawal
+    total_planned_base = base_w * m
+
+    for t in range(1, m + 1):
+        if guardrail_active and base_w > 0.0:
+            triggered = (prev > 0.0) & (prev < floor)
+            ever_triggered |= triggered
+            saved = np.where(triggered, base_w * cut_fraction, 0.0)
+            total_cut_dollars += saved
+            eff_w: Any = (base_w - saved) + float(real_cf[t - 1])
+        else:
+            eff_w = base_w + float(real_cf[t - 1])
+
+        if has_nominal and nom_cf[t - 1] != 0.0 and cum_inflation is not None:
+            eff_w = eff_w + float(nom_cf[t - 1]) / cum_inflation[t - 1]
+
+        # Reuse returns[t - 1] in-place to store month_t balance (avoids a second (M, N) allocation)
+        ret_slice = returns[t - 1]
+        ret_slice += 1.0
+        ret_slice *= prev - eff_w
+        np.maximum(ret_slice, 0.0, out=ret_slice)
+        prev = ret_slice
 
     data_dict: dict[str, Any] = {
         "path_id": np.arange(n, dtype=np.int64),
-        "month_0": np.full(n, config.starting_principal, dtype=np.float64),
+        "month_0": month_0,
     }
     for t in range(1, m + 1):
-        data_dict[f"return_{t}"] = returns[t - 1]
-
+        data_dict[f"month_{t}"] = returns[t - 1]
     df = pl.DataFrame(data_dict)
 
-    for t in range(1, m + 1):
-        w_t = (
-            config.bridge_monthly_withdrawal
-            if t <= config.bridge_duration_months
-            else config.post_bridge_monthly_withdrawal
-        )
-        df = df.with_columns(
-            pl.max_horizontal(
-                (pl.col(f"month_{t - 1}") - w_t) * (1.0 + pl.col(f"return_{t}")),
-                0.0,
-            ).alias(f"month_{t}")
-        )
+    avg_cut_pct = (
+        float(np.mean(total_cut_dollars) / total_planned_base * 100.0)
+        if guardrail_active and total_planned_base > 0.0
+        else 0.0
+    )
+    pct_triggered = float(np.mean(ever_triggered)) if guardrail_active else 0.0
+    return df, avg_cut_pct, pct_triggered
+
+
+def run_simulation(
+    config: SimulationConfig, historical_df: pl.DataFrame | None = None
+) -> SimulationResults:
+    """Executes the decumulation simulation based on the provided configuration."""
+    m = config.simulation_duration_months
+    need_cum_inf = any(not ev.inflation_adjusted for ev in config.cash_flows)
+    returns, cum_inf, cohort_dates = _build_return_and_inflation_matrices(
+        config, historical_df, need_cum_inflation=need_cum_inf
+    )
+    n = int(returns.shape[1])
+
+    df, avg_cut_pct, pct_triggered = _simulate_balance_matrix(config, returns, cum_inf)
 
     ending_balances = df[f"month_{m}"]
     success_probability = _require_float((ending_balances > 0.0).mean(), "success_probability")
@@ -373,4 +416,6 @@ def run_simulation(
         worst_cohort_start_date=worst_cohort_start,
         best_cohort_start_date=best_cohort_start,
         num_evaluated_paths=n,
+        average_spending_cut_pct=avg_cut_pct,
+        pct_paths_guardrail_triggered=pct_triggered,
     )

@@ -371,9 +371,7 @@ def test_run_what_if_simulation_computes_exact_deltas() -> None:
     """Verifies local Polars What-If tool computes exact deltas and rejects bad overrides safely."""
     base_cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=8_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=6_000.0,
         simulation_duration_months=240,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -382,7 +380,7 @@ def test_run_what_if_simulation_computes_exact_deltas() -> None:
         num_paths=500,
         seed=42,
     )
-    res = run_what_if_simulation(base_cfg, {"bridge_monthly_withdrawal": 4_000.0})
+    res = run_what_if_simulation(base_cfg, {"monthly_withdrawal": 3_500.0})
     assert "error" not in res
     assert res["what_if_success_probability"] >= res["baseline_success_probability"]
     assert res["delta_median_ending_balance"] > 0.0
@@ -395,9 +393,7 @@ def test_generate_analysis_stream_executes_what_if_tool_call() -> None:
     """Verifies /api/chat executes simulate_what_if tool_calls locally and grounds final reply."""
     base_cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=8_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=6_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -426,7 +422,7 @@ def test_generate_analysis_stream_executes_what_if_tool_call() -> None:
                                 {
                                     "function": {
                                         "name": "simulate_what_if",
-                                        "arguments": {"bridge_monthly_withdrawal": 5000},
+                                        "arguments": {"monthly_withdrawal": 4000},
                                     }
                                 }
                             ],
@@ -477,9 +473,7 @@ def test_generate_analysis_stream_falls_back_when_model_lacks_tool_support() -> 
     """Verifies HTTP 400 tool-unsupported response retries /api/chat without tools."""
     base_cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -567,9 +561,7 @@ async def test_astream_analysis_with_what_if_tool_and_native_thinking() -> None:
     """Verifies native async httpx streaming handles tool calls, thinking, and XML tags."""
     base_cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=8_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=6_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -594,7 +586,7 @@ async def test_astream_analysis_with_what_if_tool_and_native_thinking() -> None:
                                 {
                                     "function": {
                                         "name": "simulate_what_if",
-                                        "arguments": {"bridge_monthly_withdrawal": 4500},
+                                        "arguments": {"monthly_withdrawal": 4500},
                                     }
                                 }
                             ],
@@ -650,9 +642,7 @@ async def test_astream_analysis_tool_fallback_and_connection_error() -> None:
     """Verifies async httpx retries on HTTP 400 tool error and handles offline errors."""
     base_cfg = SimulationConfig(
         starting_principal=500_000.0,
-        bridge_duration_months=24,
-        bridge_monthly_withdrawal=3_000.0,
-        post_bridge_monthly_withdrawal=2_000.0,
+        monthly_withdrawal=2_500.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,

@@ -15,7 +15,8 @@ from mest.core.simulator import (
     compute_historical_regime_stats,
     run_simulation,
 )
-from mest.core.solver import SolverResult, solve_safe_bridge_withdrawal
+from mest.core.cashflows import CashFlowEvent
+from mest.core.solver import SolverResult, solve_safe_monthly_withdrawal
 
 
 def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
@@ -207,9 +208,7 @@ def test_simulation_zero_withdrawals() -> None:
     """Validate that success rates are exactly 100% if withdrawals are $0."""
     config = SimulationConfig(
         starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=0.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -228,9 +227,7 @@ def test_simulation_immediate_depletion() -> None:
     """Check that success rate is 0% if withdrawals exceed starting principal on month 1."""
     config = SimulationConfig(
         starting_principal=10000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=15000.0,  # Exceeds principal
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=15000.0,  # Exceeds principal
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -249,9 +246,7 @@ def test_simulation_determinism() -> None:
     """Verifies that the stochastic simulation is deterministic with the same seed."""
     config1 = SimulationConfig(
         starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
+        monthly_withdrawal=750.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -262,9 +257,7 @@ def test_simulation_determinism() -> None:
     )
     config2 = SimulationConfig(
         starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
+        monthly_withdrawal=750.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -295,9 +288,7 @@ def test_simulation_historical_bootstrap() -> None:
 
     config = SimulationConfig(
         starting_principal=100000.0,
-        bridge_duration_months=3,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=1000.0,
+        monthly_withdrawal=1000.0,
         simulation_duration_months=60,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -322,9 +313,7 @@ def test_simulation_invalid_duration() -> None:
     with pytest.raises(ValueError) as exc_info:
         SimulationConfig(
             starting_principal=100000.0,
-            bridge_duration_months=12,
-            bridge_monthly_withdrawal=1000.0,
-            post_bridge_monthly_withdrawal=500.0,
+            monthly_withdrawal=750.0,
             simulation_duration_months=12,  # Too low
             simulation_mode="stochastic",
             mean_return_annual=0.07,
@@ -336,9 +325,7 @@ def test_simulation_invalid_duration() -> None:
     with pytest.raises(ValueError) as exc_info:
         SimulationConfig(
             starting_principal=100000.0,
-            bridge_duration_months=12,
-            bridge_monthly_withdrawal=1000.0,
-            post_bridge_monthly_withdrawal=500.0,
+            monthly_withdrawal=750.0,
             simulation_duration_months=400,  # Too high
             simulation_mode="stochastic",
             mean_return_annual=0.07,
@@ -353,9 +340,7 @@ def test_simulation_invalid_mode() -> None:
     with pytest.raises(ValueError) as exc_info:
         SimulationConfig(
             starting_principal=100000.0,
-            bridge_duration_months=12,
-            bridge_monthly_withdrawal=1000.0,
-            post_bridge_monthly_withdrawal=500.0,
+            monthly_withdrawal=750.0,
             simulation_duration_months=120,
             simulation_mode="invalid_mode_here",  # type: ignore[arg-type]
             mean_return_annual=0.07,
@@ -369,9 +354,7 @@ def test_simulation_config_fail_fast_validation() -> None:
     """Verifies SimulationConfig rejects negative, out-of-range, and non-finite inputs."""
     base: dict[str, object] = {
         "starting_principal": 100000.0,
-        "bridge_duration_months": 12,
-        "bridge_monthly_withdrawal": 1000.0,
-        "post_bridge_monthly_withdrawal": 500.0,
+        "monthly_withdrawal": 750.0,
         "simulation_duration_months": 120,
         "simulation_mode": "stochastic",
         "mean_return_annual": 0.07,
@@ -381,10 +364,7 @@ def test_simulation_config_fail_fast_validation() -> None:
     }
     invalid_overrides: list[dict[str, object]] = [
         {"starting_principal": -1.0},
-        {"bridge_monthly_withdrawal": -10.0},
-        {"post_bridge_monthly_withdrawal": -10.0},
-        {"bridge_duration_months": -1},
-        {"bridge_duration_months": 121},
+        {"monthly_withdrawal": -10.0},
         {"num_paths": 0},
         {"num_paths": -5},
         {"volatility_annual": -0.05},
@@ -404,9 +384,7 @@ def test_simulation_bootstrap_rejects_empty_and_corrupt_df() -> None:
     """Verifies bootstrap mode rejects empty, null, NaN, and <= -1.0 historical data."""
     cfg = SimulationConfig(
         starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
+        monthly_withdrawal=750.0,
         simulation_duration_months=60,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -473,9 +451,7 @@ def test_simulation_bootstrap_missing_cols() -> None:
     })
     config = SimulationConfig(
         starting_principal=100000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1000.0,
-        post_bridge_monthly_withdrawal=500.0,
+        monthly_withdrawal=750.0,
         simulation_duration_months=120,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -493,9 +469,7 @@ def test_simulation_stochastic_unbiased_arithmetic_mean() -> None:
     # must compound to exactly principal * (1.10 ** 5) = 161,051.00 (not exp(0.5) = 164,872.13).
     cfg_zero_vol = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=0.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.10,
@@ -512,9 +486,7 @@ def test_simulation_stochastic_unbiased_arithmetic_mean() -> None:
     # S_0 * exp(5 * (ln(1 + 0.15) - 0.5 * 0.15^2))
     cfg_vol = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=0.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.15,
@@ -533,9 +505,7 @@ def test_simulation_stochastic_inflation_real_deflation() -> None:
     # When nominal return == inflation with 0 volatility and 0 withdrawals, real return is 0%.
     cfg_flat = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=0.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -550,9 +520,7 @@ def test_simulation_stochastic_inflation_real_deflation() -> None:
     # Higher inflation must strictly reduce real ending balance with positive withdrawals.
     cfg_low_inf = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -563,9 +531,7 @@ def test_simulation_stochastic_inflation_real_deflation() -> None:
     )
     cfg_high_inf = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=120,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -593,9 +559,7 @@ def test_simulation_bootstrap_cpi_deflation_and_equity_weight() -> None:
 
     cfg_100_eq = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=0.0,
         simulation_duration_months=60,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -612,9 +576,7 @@ def test_simulation_bootstrap_cpi_deflation_and_equity_weight() -> None:
 
     cfg_0_eq = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=0.0,
         simulation_duration_months=60,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -634,9 +596,7 @@ def test_simulation_bootstrap_cpi_deflation_and_equity_weight() -> None:
         with pytest.raises(ValueError):
             SimulationConfig(
                 starting_principal=100_000.0,
-                bridge_duration_months=12,
-                bridge_monthly_withdrawal=0.0,
-                post_bridge_monthly_withdrawal=0.0,
+                monthly_withdrawal=0.0,
                 simulation_duration_months=60,
                 simulation_mode="historical_bootstrap",
                 mean_return_annual=0.0,
@@ -666,9 +626,7 @@ def test_simulation_performance_and_memory_budget() -> None:
     """Verifies 10k x 360 simulation meets < 2s SLA without Python list heap churn."""
     cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=6_000.0,
-        post_bridge_monthly_withdrawal=4_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=360,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -703,9 +661,7 @@ def test_simulation_block_bootstrap_validation_and_behavior() -> None:
         with pytest.raises(ValueError, match="block"):
             SimulationConfig(
                 starting_principal=100_000.0,
-                bridge_duration_months=12,
-                bridge_monthly_withdrawal=500.0,
-                post_bridge_monthly_withdrawal=500.0,
+                monthly_withdrawal=500.0,
                 simulation_duration_months=60,
                 simulation_mode="historical_bootstrap",
                 mean_return_annual=0.0,
@@ -725,9 +681,7 @@ def test_simulation_block_bootstrap_validation_and_behavior() -> None:
     )
     cfg = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=500.0,
-        post_bridge_monthly_withdrawal=500.0,
+        monthly_withdrawal=500.0,
         simulation_duration_months=60,
         simulation_mode="historical_bootstrap",
         mean_return_annual=0.0,
@@ -763,9 +717,7 @@ def test_simulation_historical_rolling_cohorts_and_extremes() -> None:
 
     cfg = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=1_000.0,
-        post_bridge_monthly_withdrawal=500.0,
+        monthly_withdrawal=750.0,
         simulation_duration_months=60,
         simulation_mode="historical_rolling",
         mean_return_annual=0.0,
@@ -787,9 +739,7 @@ def test_simulation_monthly_percentiles_invariants() -> None:
     """Verifies Polars monthly_percentiles (p10..p90) match ending stats and remain ordered."""
     cfg = SimulationConfig(
         starting_principal=500_000.0,
-        bridge_duration_months=24,
-        bridge_monthly_withdrawal=3_000.0,
-        post_bridge_monthly_withdrawal=2_000.0,
+        monthly_withdrawal=2_500.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -813,13 +763,11 @@ def test_simulation_monthly_percentiles_invariants() -> None:
         assert pct["p75"][t] <= pct["p90"][t] + 1e-6
 
 
-def test_solver_exact_deterministic_safe_bridge_withdrawal() -> None:
-    """Verifies binary-search solver finds exact safe bridge spend under zero-vol math."""
+def test_solver_exact_deterministic_safe_monthly_withdrawal() -> None:
+    """Verifies binary-search solver finds exact safe monthly spend under zero-vol math."""
     cfg = SimulationConfig(
         starting_principal=120_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=5_000.0,
-        post_bridge_monthly_withdrawal=0.0,
+        monthly_withdrawal=3_000.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.0,
@@ -828,20 +776,19 @@ def test_solver_exact_deterministic_safe_bridge_withdrawal() -> None:
         num_paths=50,
         seed=42,
     )
-    res = solve_safe_bridge_withdrawal(cfg, target_success=1.0, tolerance=25.0)
+    res = solve_safe_monthly_withdrawal(cfg, target_success=1.0, tolerance=25.0)
     assert isinstance(res, SolverResult)
     assert res.feasible is True
     assert res.achieved_success_probability == 1.0
-    assert 9_950.0 <= res.max_bridge_monthly_withdrawal < 10_000.0
+    # $120k over 60 months with 0% real return -> max safe monthly withdrawal is just under $2,000
+    assert 1_950.0 <= res.max_monthly_withdrawal < 2_000.0
 
 
 def test_solver_stochastic_and_infeasible_and_validation() -> None:
     """Verifies solver on stochastic scenario, infeasible case, and invalid inputs."""
     cfg = SimulationConfig(
         starting_principal=1_000_000.0,
-        bridge_duration_months=60,
-        bridge_monthly_withdrawal=8_000.0,
-        post_bridge_monthly_withdrawal=3_000.0,
+        monthly_withdrawal=5_000.0,
         simulation_duration_months=240,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -850,17 +797,15 @@ def test_solver_stochastic_and_infeasible_and_validation() -> None:
         num_paths=500,
         seed=42,
     )
-    res = solve_safe_bridge_withdrawal(cfg, target_success=0.90, tolerance=100.0)
+    res = solve_safe_monthly_withdrawal(cfg, target_success=0.90, tolerance=100.0)
     assert res.feasible is True
     assert res.achieved_success_probability >= 0.90
-    assert res.max_bridge_monthly_withdrawal > 0.0
+    assert res.max_monthly_withdrawal > 0.0
 
-    # Infeasible when post-bridge alone depletes portfolio
+    # Infeasible when scheduled fixed expense event alone depletes portfolio
     infeasible_cfg = SimulationConfig(
         starting_principal=100_000.0,
-        bridge_duration_months=12,
-        bridge_monthly_withdrawal=5_000.0,
-        post_bridge_monthly_withdrawal=50_000.0,
+        monthly_withdrawal=1_000.0,
         simulation_duration_months=60,
         simulation_mode="stochastic",
         mean_return_annual=0.07,
@@ -868,31 +813,17 @@ def test_solver_stochastic_and_infeasible_and_validation() -> None:
         inflation_annual=0.03,
         num_paths=100,
         seed=42,
+        cash_flows=(CashFlowEvent("Huge Expense", "expense", 50_000.0, 1, 12),),
     )
-    inf_res = solve_safe_bridge_withdrawal(infeasible_cfg, target_success=0.90)
+    inf_res = solve_safe_monthly_withdrawal(infeasible_cfg, target_success=0.90)
     assert inf_res.feasible is False
-    assert inf_res.max_bridge_monthly_withdrawal == 0.0
+    assert inf_res.max_monthly_withdrawal == 0.0
 
     # Invalid solver arguments
     for bad_target in (0.0, -0.1, 1.1, float("nan")):
         with pytest.raises(ValueError):
-            solve_safe_bridge_withdrawal(cfg, target_success=bad_target)
+            solve_safe_monthly_withdrawal(cfg, target_success=bad_target)
     with pytest.raises(ValueError):
-        solve_safe_bridge_withdrawal(cfg, tolerance=0.0)
+        solve_safe_monthly_withdrawal(cfg, tolerance=0.0)
     with pytest.raises(ValueError):
-        solve_safe_bridge_withdrawal(cfg, max_iterations=0)
-
-    zero_bridge_cfg = SimulationConfig(
-        starting_principal=500_000.0,
-        bridge_duration_months=0,
-        bridge_monthly_withdrawal=0.0,
-        post_bridge_monthly_withdrawal=2_000.0,
-        simulation_duration_months=60,
-        simulation_mode="stochastic",
-        mean_return_annual=0.07,
-        volatility_annual=0.12,
-        inflation_annual=0.03,
-        num_paths=100,
-    )
-    with pytest.raises(ValueError, match="bridge_duration_months"):
-        solve_safe_bridge_withdrawal(zero_bridge_cfg)
+        solve_safe_monthly_withdrawal(cfg, max_iterations=0)

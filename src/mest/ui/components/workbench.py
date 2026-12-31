@@ -1,4 +1,4 @@
-"""Decision Workbench component: Safe Bridge Withdrawal Solver & Scenario Comparison."""
+"""Decision Workbench component: Safe Monthly Spending Solver & Scenario Comparison."""
 
 from typing import Any
 
@@ -6,13 +6,13 @@ from nicegui import run, ui
 import polars as pl
 
 from mest.core.simulator import SimulationConfig, SimulationResults
-from mest.core.solver import solve_safe_bridge_withdrawal
+from mest.core.solver import solve_safe_monthly_withdrawal
 from mest.ui.state import AppState
 
 _COMPARISON_COLUMNS: list[dict[str, Any]] = [
     {"name": "Scenario", "label": "Scenario", "field": "Scenario", "align": "left"},
     {"name": "Mode", "label": "Mode", "field": "Mode", "align": "left"},
-    {"name": "Bridge", "label": "Bridge", "field": "Bridge", "align": "left"},
+    {"name": "Base Spend", "label": "Base Spend", "field": "Base Spend", "align": "left"},
     {"name": "Success", "label": "Success", "field": "Success", "align": "right"},
     {"name": "Delta Success", "label": "Delta Success", "field": "Delta Success", "align": "right"},
     {"name": "Median End", "label": "Median End", "field": "Median End", "align": "right"},
@@ -32,7 +32,7 @@ def render_workbench_section(
             ui.label("Decision Workbench").classes(
                 "text-lg font-semibold tracking-tight text-slate-900"
             )
-            ui.label("Optimize bridge withdrawals or compare alternative plans side by side").classes(
+            ui.label("Optimize sustainable monthly spending or compare plans side by side").classes(
                 "text-xs text-slate-500"
             )
 
@@ -46,11 +46,11 @@ def _render_solver_card(
     config: SimulationConfig,
     hist_df: pl.DataFrame,
 ) -> None:
-    """Renders the Safe Bridge Withdrawal Solver card."""
+    """Renders the Safe Monthly Spending Solver card."""
     with ui.card().classes("w-full mest-surface p-6 gap-4"):
         with ui.row().classes("items-center gap-2"):
             ui.icon("track_changes", size="20px").classes("text-blue-600")
-            ui.label("Safe Bridge Withdrawal Solver").classes(
+            ui.label("Safe Monthly Spending Solver").classes(
                 "text-base font-semibold text-slate-900"
             )
 
@@ -74,21 +74,17 @@ def _render_solver_card(
 
         @ui.refreshable
         def _solver_output() -> None:
-            if config.bridge_duration_months == 0:
-                ui.label(
-                    "Set Bridge Duration > 0 months to solve for safe bridge spending."
-                ).classes("text-xs text-slate-500")
-                return
             sr = state.solver_result
             if not sr:
                 ui.label(
-                    "Click below to binary-search the highest sustainable real bridge spend."
+                    "Click below to binary-search the highest sustainable real monthly spending "
+                    "(accounting for active cash flows and guardrails)."
                 ).classes("text-xs text-slate-500")
                 return
             if sr["feasible"]:
-                delta_w = float(sr["max_bridge"]) - float(sr["current_bridge"])
+                delta_w = float(sr["max_monthly"]) - float(sr["current_monthly"])
                 ui.markdown(
-                    f"**Max Safe Bridge Spend:** `${sr['max_bridge']:,.0f}/mo` "
+                    f"**Max Safe Monthly Spend:** `${sr['max_monthly']:,.0f}/mo` "
                     f"(`{delta_w:+,.0f}/mo` vs. current) -> **{sr['achieved'] * 100:.1f}%** success "
                     f"(target >= {sr['target'] * 100:.0f}%)."
                 ).classes(
@@ -96,8 +92,8 @@ def _render_solver_card(
                 )
             else:
                 ui.markdown(
-                    f"Target >= {sr['target'] * 100:.0f}% is not feasible even at `$0/mo` bridge spend "
-                    f"(post-bridge withdrawal alone achieves {sr['achieved'] * 100:.1f}%)."
+                    f"Target >= {sr['target'] * 100:.0f}% is not feasible even at `$0/mo` base spend "
+                    f"(scheduled expense streams alone achieve {sr['achieved'] * 100:.1f}%)."
                 ).classes(
                     "text-sm text-amber-900 bg-amber-50 border border-amber-200 p-3.5 rounded-xl w-full"
                 )
@@ -106,27 +102,25 @@ def _render_solver_card(
             solve_btn.disable()
             try:
                 solver_out = await run.io_bound(
-                    solve_safe_bridge_withdrawal,
+                    solve_safe_monthly_withdrawal,
                     config,
                     state.target_success_pct / 100.0,
                     hist_df if config.simulation_mode != "stochastic" else None,
                 )
                 state.solver_result = {
                     "feasible": solver_out.feasible,
-                    "max_bridge": solver_out.max_bridge_monthly_withdrawal,
+                    "max_monthly": solver_out.max_monthly_withdrawal,
                     "achieved": solver_out.achieved_success_probability,
                     "target": solver_out.target_success_probability,
-                    "current_bridge": config.bridge_monthly_withdrawal,
+                    "current_monthly": config.monthly_withdrawal,
                 }
                 _solver_output.refresh()
             finally:
                 solve_btn.enable()
 
         solve_btn = ui.button(
-            "Solve Max Safe Bridge Spend", icon="auto_fix_high", on_click=_run_solver
+            "Solve Max Safe Monthly Spend", icon="auto_fix_high", on_click=_run_solver
         ).props("unelevated color=blue-7 no-caps").classes("rounded-lg font-medium")
-        if config.bridge_duration_months == 0:
-            solve_btn.disable()
 
         _solver_output()
 
