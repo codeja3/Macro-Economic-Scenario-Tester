@@ -8,7 +8,6 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "altair>=5.5.0",
     "httpx>=0.28.0",
     "loguru>=0.7.3",
     "nicegui>=2.10.0",
@@ -16,7 +15,6 @@ dependencies = [
     "plotly>=6.0.0",
     "polars>=1.41.2",
     "requests>=2.34.2",
-    "streamlit>=1.58.0",
 ]
 
 [project.scripts]
@@ -66,3 +64,4 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.deptry]
 extend_exclude = ["scripts"]
+known_first_party = ["mest"]

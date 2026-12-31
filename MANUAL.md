@@ -20,23 +20,23 @@ Before running the application, ensure you have the following installed on your 
    ```bash
    uv sync
    ```
-   This will automatically create a `.venv` directory and install `polars`, `numpy`, `streamlit`, `altair`, `requests`, `loguru`, and the development/testing tools.
+   This will automatically create a `.venv` directory and install `polars`, `numpy`, `nicegui`, `plotly`, `httpx`, `requests`, `loguru`, and the development/testing tools.
 
 ---
 
 ## 2. Running the Application
 
-To start the local Streamlit web server and open the dashboard:
+To start the local NiceGUI web server (`127.0.0.1:8501`):
 ```bash
-uv run streamlit run src/mest/ui/dashboard.py
+uv run mest
 ```
-This will compile the packages, start the server, and automatically launch the dashboard in your default web browser (typically at [http://localhost:8501](http://localhost:8501)).
+Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your web browser.
 
 ---
 
 ## 3. Using the Dashboard Sliders
 
-The sidebar contains all parameters to configure your portfolio planning and simulation settings. Hovering over the small **"?"** icon next to any slider displays a description of the parameter.
+The left drawer contains all parameters to configure your portfolio planning and simulation settings. Hovering over any slider label displays a tooltip describing the parameter.
 
 ### 🎯 Decumulation Plan
 * **Starting Principal:** The total size of your investment portfolio at the moment retirement starts (e.g. $1,000,000). All balances and withdrawals are modeled in **today's real purchasing-power dollars**.
@@ -101,4 +101,4 @@ Directly below the Decision Workbench is the **AI Scenario Analyst** section and
 Directly below the baseline analysis is the **Chat with LLM Analyst** frame, with the **"Ask a question about this scenario..."** input box pinned at the bottom of the screen:
 * Ask follow-up questions like: *"Why does this portfolio fail?"* or *"How would increasing the bridge period by 2 years affect my worst-case scenario?"*
 * Follow-up questions automatically include both the saved baseline analysis and prior conversation turns so you can iterate naturally.
-* **Privacy Check:** All chat histories are stored strictly in your computer's RAM (`st.session_state`) and are never written to disk or sent to external cloud servers.
+* **Privacy Check:** All chat histories and pinned scenarios are stored strictly in per-client Python RAM inside NiceGUI (`AppState`) and are never written to disk or sent to external cloud servers.

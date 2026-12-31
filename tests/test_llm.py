@@ -694,3 +694,31 @@ async def test_astream_analysis_tool_fallback_and_connection_error() -> None:
     assert "Failed to connect" in "".join(
         c["content"] for c in err_chunks if c["type"] == "response"
     )
+
+
+async def test_astream_analysis_decomposes_long_prompt_and_offline_tags() -> None:
+    """Verifies >50-word prompts invoke adecompose_query and offline tags return []."""
+    clear_ollama_model_cache()
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path.endswith("/api/tags"):
+            raise httpx.ConnectError("Ollama offline")
+        if request.url.path.endswith("/api/generate"):
+            return httpx.Response(200, json={"response": "1. Check bridge risk.\n2. Check inflation."})
+        ndjson = json.dumps(
+            {"message": {"role": "assistant", "content": "<response>Sub-answer.</response>"}}
+        )
+        return httpx.Response(200, content=ndjson.encode("utf-8"))
+
+    long_prompt = " ".join(["word"] * 55)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await afetch_ollama_models(client=client) == []
+        chunks = [
+            c async for c in astream_analysis(long_prompt, {"success_probability": 0.8}, client=client)
+        ]
+
+    sub_qs = [c["content"] for c in chunks if c["type"] == "sub_question"]
+    assert sub_qs == ["Check bridge risk.", "Check inflation."]
+    assert "/api/generate" in seen_paths

@@ -1,304 +1,241 @@
-"""Headless UI tests for the MEST Streamlit dashboard using AppTest."""
+"""Headless NiceGUI User tests for the MEST NiceGUI + Plotly frontend."""
 
-from collections.abc import Generator
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
+from nicegui import ui
+from nicegui.testing import user_simulation
 import pytest
-import requests
-import streamlit as st
-from streamlit.testing.v1 import AppTest
 
-DASHBOARD_PATH = Path(__file__).resolve().parents[1] / "src" / "mest" / "ui" / "dashboard.py"
+from mest.core.data_loader import DataLoaderError
+from mest.ui.app import build_dashboard_page
+from mest.ui.state import clear_caches
 
 
 @pytest.fixture(autouse=True)
-def clear_streamlit_cache() -> None:
-    """Clears Streamlit's data cache between UI tests for deterministic isolation."""
-    st.cache_data.clear()
+def reset_ui_caches() -> None:
+    """Clears LRU caches between NiceGUI tests for deterministic isolation."""
+    clear_caches()
 
 
-def _mock_ollama_tags(models: list[str]) -> MagicMock:
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.json.return_value = {"models": [{"name": m} for m in models]}
-    return resp
+def test_nicegui_modules_privacy_no_external_urls_pandas_or_streamlit() -> None:
+    """Verifies all NiceGUI UI modules have zero external fonts/CDNs, Pandas, or Streamlit."""
+    ui_dir = Path(__file__).resolve().parents[1] / "src" / "mest" / "ui"
+    required_files = [
+        ui_dir / "app.py",
+        ui_dir / "state.py",
+        ui_dir / "charts.py",
+        ui_dir / "components" / "sidebar.py",
+        ui_dir / "components" / "metrics.py",
+        ui_dir / "components" / "workbench.py",
+        ui_dir / "components" / "analyst.py",
+    ]
+    for fp in required_files:
+        assert fp.exists(), f"Missing NiceGUI module: {fp}"
+        src = fp.read_text(encoding="utf-8")
+        assert "fonts.googleapis.com" not in src
+        assert "import pandas" not in src
+        assert "import streamlit" not in src
 
 
-def test_dashboard_privacy_no_external_urls_or_pandas() -> None:
-    """Verifies dashboard adheres to local-only privacy, Polars-only, and non-deprecated API."""
-    source = DASHBOARD_PATH.read_text(encoding="utf-8")
-    assert "fonts.googleapis.com" not in source
-    assert "import pandas" not in source
-    assert "use_container_width" not in source
-
-
-def test_dashboard_loads_from_arbitrary_cwd(
+async def test_nicegui_loads_from_arbitrary_cwd_and_shows_kpis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verifies dashboard resolves historical_regimes.csv regardless of process CWD."""
+    """Verifies NiceGUI page renders banner, 5 KPI cards, and Plotly chart from any CWD."""
     monkeypatch.chdir(tmp_path)
-    with patch("requests.get", return_value=_mock_ollama_tags(["llama3:latest"])):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-    assert len(at.exception) == 0
-    assert len(at.error) == 0
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("MEST")
+            await user.should_see("Success Probability")
+            await user.should_see("Median End Balance")
+            await user.should_see("Worst 10% Balance")
+            await user.should_see("Best 10% Balance")
+            await user.should_see("Avg Failure Month")
+            assert len(list(user.find(ui.plotly).elements)) >= 1
 
 
-def test_dashboard_caches_ollama_model_discovery() -> None:
-    """Verifies get_ollama_models is cached across widget reruns."""
-    with patch("requests.get", return_value=_mock_ollama_tags(["llama3:latest"])) as mock_get:
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-        # Trigger a rerun by modifying a slider
-        at.sidebar.slider[0].set_value(1_500_000).run()
-    assert len(at.exception) == 0
-    assert mock_get.call_count <= 1
+async def test_nicegui_modes_rolling_extremes_and_chart_toggle() -> None:
+    """Verifies switching modes shows block size, rolling cohort dates, and chart toggle."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+
+            mode_select = next(
+                el
+                for el in user.find(ui.select).elements
+                if el._props.get("label") == "Simulation Mode"
+            )
+            mode_select.set_value("historical_bootstrap")
+            await user.should_see("Bootstrap Block Size (Months)")
+            await user.should_see("Equity Allocation (% S&P 500)")
+
+            mode_select.set_value("historical_rolling")
+            await user.should_see("Worst cohort started")
+            await user.should_see("Best cohort started")
+
+            # Toggle chart view to 100 Sample Paths
+            chart_toggle = next(iter(user.find(ui.toggle).elements))
+            chart_toggle.set_value("100 Sample Paths")
+            await user.should_see("100 Sample Paths")
 
 
-def test_dashboard_bootstrap_mode_equity_slider_and_macro_payload() -> None:
-    """Verifies bootstrap mode exposes equity weight slider and passes full macro stats to LLM."""
+async def test_nicegui_ollama_offline_fallback() -> None:
+    """Verifies offline Ollama displays warning and manual model input."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=[])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("No local Ollama models detected")
+            model_inputs = [
+                el
+                for el in user.find(ui.input).elements
+                if el._props.get("label") == "AI Analyst Model"
+            ]
+            assert len(model_inputs) == 1
+
+
+async def test_nicegui_workbench_solver_and_scenario_comparison() -> None:
+    """Verifies Safe Bridge Withdrawal Solver and Side-by-Side Scenario Comparison."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("Decision Workbench")
+
+            # Pin current scenario
+            user.find("Pin Current Scenario").click()
+            await user.should_see(ui.table)
+            tables = list(user.find(ui.table).elements)
+            assert len(tables) == 1
+            assert [r["Scenario"] for r in tables[0].rows] == ["Active (Current)", "Plan 1"]
+
+            # Clear pinned scenarios
+            user.find("Clear Pinned").click()
+            await user.should_see("Pin up to 3 scenarios")
+
+            # Run Safe Bridge Withdrawal Solver on default parameters (infeasible at 90% target)
+            user.find("Solve Max Safe Bridge Spend").click()
+            await user.should_see("is not feasible", retries=20)
+
+            # Increase principal to $2M and wait for workbench refresh to clear stale solver result
+            principal_slider = next(
+                el
+                for el in user.find(ui.slider).elements
+                if el._props.get("min") == 100_000 and el._props.get("max") == 5_000_000
+            )
+            principal_slider.set_value(2_000_000)
+            await user.should_see("$2,000,000")
+            await user.should_see("Click below to binary-search")
+
+            target_slider = next(
+                el
+                for el in user.find(ui.slider).elements
+                if el._props.get("min") == 70 and el._props.get("max") == 100
+            )
+            target_slider.set_value(80)
+            await user.should_see("80%")
+            user.find("Solve Max Safe Bridge Spend").click()
+            await user.should_see("Max Safe Bridge Spend:", retries=20)
+
+
+async def test_nicegui_async_analyst_baseline_chat_memory_and_what_if_cards() -> None:
+    """Verifies baseline analysis, multi-turn RAM chat with baseline context, and What-If cards."""
     captured: list[dict[str, Any]] = []
 
-    def fake_stream(
+    async def fake_astream(
         prompt: str,
         stats: dict[str, Any],
         model: str = "llama3",
-        chat_history: list[dict[str, str]] | None = None,
         **kwargs: Any,
-    ) -> Generator[dict[str, str], None, None]:
-        captured.append({"prompt": prompt, "stats": stats, "model": model, "history": chat_history})
-        yield {"type": "thought", "content": "Thinking."}
-        yield {"type": "reflection", "content": "Checked."}
-        yield {"type": "response", "content": "Bootstrap summary."}
-
-    with (
-        patch("requests.get", return_value=_mock_ollama_tags(["llama3:latest"])),
-        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
-    ):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-        # Switch to historical_bootstrap
-        at.sidebar.selectbox[0].select("historical_bootstrap").run()
-        assert len(at.exception) == 0
-        slider_labels = [s.label for s in at.sidebar.slider]
-        assert any("equity" in lbl.lower() for lbl in slider_labels)
-
-        # Trigger baseline analysis button
-        run_btn = next(b for b in at.button if "analysis" in b.label.lower())
-        run_btn.click().run()
-
-    assert len(captured) == 1
-    stats = captured[0]["stats"]
-    assert "mean_return_annual" in stats
-    assert "volatility_annual" in stats
-    assert "inflation_annual" in stats
-    assert "equity_weight" in stats
-    # Empirical historical return/volatility must be non-zero (not dummy 0.0)
-    assert stats["mean_return_annual"] != 0.0
-    assert stats["volatility_annual"] != 0.0
-
-
-def test_dashboard_chat_forwards_ram_history_and_handles_subquestions() -> None:
-    """Verifies multi-turn chat forwards RAM history and persists decomposed sub-questions."""
-    captured_histories: list[list[dict[str, str]] | None] = []
-
-    def fake_stream(
-        prompt: str,
-        stats: dict[str, Any],
-        model: str = "llama3",
-        chat_history: list[dict[str, str]] | None = None,
-        **kwargs: Any,
-    ) -> Generator[dict[str, str], None, None]:
-        captured_histories.append(list(chat_history) if chat_history is not None else None)
-        yield {"type": "sub_question", "content": "Sub-Q 1?"}
-        yield {"type": "thought", "content": "Thought 1."}
-        yield {"type": "reflection", "content": "Reflection 1."}
-        yield {"type": "response", "content": "Answer 1."}
-
-    with (
-        patch("requests.get", return_value=_mock_ollama_tags(["llama3:latest"])),
-        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
-    ):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-        at.chat_input[0].set_value("First question?").run()
-        at.chat_input[0].set_value("Follow-up question?").run()
-
-    assert len(at.exception) == 0
-    assert len(captured_histories) == 2
-    # Second turn must receive the first user+assistant exchange as chat history
-    second_history = captured_histories[1]
-    assert second_history is not None
-    assert any(m["content"] == "First question?" for m in second_history)
-    assert any("Answer 1." in m["content"] for m in second_history)
-    # Assistant message persisted sub_questions
-    assistant_msgs = [m for m in at.session_state["messages"] if m["role"] == "assistant"]
-    assert len(assistant_msgs) == 2
-    assert "Sub-Q 1?" in assistant_msgs[0]["content"]
-
-
-def test_dashboard_ollama_offline_fallback() -> None:
-    """Verifies dashboard handles offline Ollama gracefully with manual model text input."""
-    with patch(
-        "requests.get", side_effect=requests.exceptions.ConnectionError("Ollama offline")
-    ):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-    assert len(at.exception) == 0
-    assert len(at.warning) >= 1
-    assert any(ti.label == "AI Analyst Model" for ti in at.sidebar.text_input)
-
-
-def test_dashboard_chat_input_is_top_level_and_baseline_persists() -> None:
-    """Verifies chat_input is at top level (not hidden in st.tabs) and baseline persists on chat."""
-
-    def fake_stream(
-        prompt: str,
-        stats: dict[str, Any],
-        model: str = "llama3",
-        chat_history: list[dict[str, str]] | None = None,
-        **kwargs: Any,
-    ) -> Generator[dict[str, str], None, None]:
-        yield {"type": "thought", "content": "Thought."}
-        yield {"type": "reflection", "content": "Reflection."}
-        yield {"type": "response", "content": f"Reply to: {prompt[:15]}"}
-
-    source = DASHBOARD_PATH.read_text(encoding="utf-8")
-    assert "st.tabs(" not in source
-
-    with (
-        patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])),
-        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
-    ):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-        # Chat input must exist on initial view with zero tab clicks
-        assert len(at.chat_input) == 1
-        # Run baseline analysis, then ask a chat question — baseline must still persist
-        run_btn = next(b for b in at.button if "analysis" in b.label.lower())
-        run_btn.click().run()
-        assert "baseline_analysis" in at.session_state
-        at.chat_input[0].set_value("Why does it fail?").run()
-        assert "baseline_analysis" in at.session_state
-        assert len(at.session_state["messages"]) == 2
-
-
-def test_dashboard_chat_receives_baseline_context_and_never_blank() -> None:
-    """Verifies follow-up chat receives baseline analysis context and handles thought-only output."""
-    captured_histories: list[list[dict[str, str]] | None] = []
-    call_count = 0
-
-    def fake_stream(
-        prompt: str,
-        stats: dict[str, Any],
-        model: str = "llama3",
-        chat_history: list[dict[str, str]] | None = None,
-        **kwargs: Any,
-    ) -> Generator[dict[str, str], None, None]:
-        nonlocal call_count
-        call_count += 1
-        captured_histories.append(list(chat_history) if chat_history is not None else None)
-        if call_count == 1:
-            yield {"type": "response", "content": "Baseline says bridge risk is high."}
-        else:
-            # Simulate a thinking model that only emitted thought tokens
-            yield {"type": "thought", "content": "Thought-only reasoning output."}
-
-    with (
-        patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])),
-        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
-    ):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-        run_btn = next(b for b in at.button if "analysis" in b.label.lower())
-        run_btn.click().run()
-        at.chat_input[0].set_value("How can I reduce that bridge risk?").run()
-
-    assert len(at.exception) == 0
-    assert len(captured_histories) == 2
-    chat_hist = captured_histories[1]
-    assert chat_hist is not None
-    assert any("Baseline says bridge risk is high." in m["content"] for m in chat_hist)
-    assistant_msgs = [m for m in at.session_state["messages"] if m["role"] == "assistant"]
-    assert len(assistant_msgs) == 1
-    assert assistant_msgs[0]["content"].strip() != ""
-
-
-def test_dashboard_filters_embedding_models_in_sidebar() -> None:
-    """Verifies embedding-only Ollama models are excluded from the sidebar dropdown."""
-    tags = _mock_ollama_tags(["gemma4:e4b", "bge-m3:latest", "qwen3-embedding:4b"])
-    with patch("requests.get", return_value=tags):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-    assert len(at.exception) == 0
-    model_box = next(s for s in at.sidebar.selectbox if s.label == "AI Analyst Model")
-    assert model_box.options == ["gemma4:e4b"]
-
-
-def test_dashboard_rolling_cohorts_and_block_size_and_chart_toggle() -> None:
-    """Verifies rolling cohorts mode, bootstrap block size slider, and chart view toggle."""
-    with patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
-        # Switch to historical_bootstrap -> block size slider visible
-        at.sidebar.selectbox[0].select("historical_bootstrap").run()
-        assert len(at.exception) == 0
-        assert any("block" in s.label.lower() for s in at.sidebar.slider)
-
-        # Switch to historical_rolling -> worst/best cohort dates displayed
-        at.sidebar.selectbox[0].select("historical_rolling").run()
-        assert len(at.exception) == 0
-        info_and_caption = " ".join(
-            [i.value for i in at.info] + [c.value for c in at.caption] + [m.value for m in at.markdown]
+    ) -> AsyncGenerator[dict[str, str], None]:
+        chat_history = kwargs.get("chat_history")
+        captured.append(
+            {
+                "prompt": prompt,
+                "stats": stats,
+                "model": model,
+                "chat_history": list(chat_history) if chat_history else [],
+                "base_config": kwargs.get("base_config"),
+            }
         )
-        assert "worst" in info_and_caption.lower()
-        assert "best" in info_and_caption.lower()
+        if len(captured) == 1:
+            yield {"type": "thought", "content": "Analyzing baseline."}
+            yield {"type": "reflection", "content": "Baseline math verified."}
+            yield {"type": "response", "content": "Baseline shows moderate bridge risk."}
+        else:
+            yield {"type": "tool_result", "content": "Verified Polars What-If: Success 94.0% (+12.0 pp)"}
+            yield {"type": "response", "content": "Cutting bridge spend raises survival to 94%."}
 
-        # Toggle chart view between Percentile Fan Chart and 100 Sample Paths
-        assert len(at.radio) >= 1
-        at.radio[0].set_value("100 Sample Paths").run()
-        assert len(at.exception) == 0
+    with (
+        patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])),
+        patch("mest.ui.components.analyst.astream_analysis", side_effect=fake_astream),
+    ):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("AI Scenario Analyst")
+
+            # Run baseline analysis
+            user.find("Run AI Scenario Analysis").click()
+            await user.should_see("Baseline shows moderate bridge risk.")
+
+            # Send follow-up What-If question from pinned chat bar
+            chat_input = next(
+                el
+                for el in user.find(ui.input).elements
+                if "Ask a question" in str(el._props.get("placeholder", ""))
+            )
+            chat_input.set_value("What if I cut bridge spending to $4,500?")
+            user.find("Send").click()
+
+            await user.should_see("Verified Polars What-If: Success 94.0%")
+            await user.should_see("Cutting bridge spend raises survival to 94%.")
+            # Baseline narrative stays visible
+            await user.should_see("Baseline shows moderate bridge risk.")
+
+    assert len(captured) == 2
+    assert captured[1]["base_config"] is not None
+    assert any(
+        "Baseline shows moderate bridge risk." in m["content"]
+        for m in captured[1]["chat_history"]
+    )
 
 
-def test_dashboard_solver_and_scenario_comparison_and_tool_result() -> None:
-    """Verifies Safe Withdrawal Solver, Scenario Pinning/Comparison, and What-If tool cards."""
-    seen_base_configs: list[object] = []
+async def test_nicegui_thought_only_fallback_and_sub_questions() -> None:
+    """Verifies sub-question rendering and non-blank fallback for thought-only models."""
 
-    def fake_stream(
+    async def fake_astream(
         prompt: str,
         stats: dict[str, Any],
         model: str = "llama3",
-        chat_history: list[dict[str, str]] | None = None,
         **kwargs: Any,
-    ) -> Generator[dict[str, str], None, None]:
-        seen_base_configs.append(kwargs.get("base_config"))
-        yield {"type": "tool_result", "content": "Verified Polars What-If: Success **92.0%** (+10.0 pp)"}
-        yield {"type": "response", "content": "Based on Polars, cutting spend raises survival to 92%."}
+    ) -> AsyncGenerator[dict[str, str], None]:
+        yield {"type": "sub_question", "content": "Part 1: Bridge impact?"}
+        yield {"type": "thought", "content": "Thought-only reasoning output."}
 
     with (
-        patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])),
-        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
+        patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])),
+        patch("mest.ui.components.analyst.astream_analysis", side_effect=fake_astream),
     ):
-        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
-        at.run()
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            chat_input = next(
+                el
+                for el in user.find(ui.input).elements
+                if "Ask a question" in str(el._props.get("placeholder", ""))
+            )
+            chat_input.set_value("Multi-part question?")
+            user.find("Send").click()
+            await user.should_see("Part 1: Bridge impact?")
+            await user.should_see("Thought-only reasoning output.")
 
-        # Pin current scenario
-        pin_btn = next(b for b in at.button if "pin" in b.label.lower())
-        pin_btn.click().run()
-        assert len(at.exception) == 0
-        assert len(at.session_state["saved_scenarios"]) == 1
 
-        # Run Safe Bridge Withdrawal Solver
-        solve_btn = next(b for b in at.button if "solve" in b.label.lower())
-        solve_btn.click().run()
-        assert len(at.exception) == 0
-        assert "solver_result" in at.session_state
-
-        # Chat What-If forwards base_config and renders tool_result
-        at.chat_input[0].set_value("What if I reduce bridge spend?").run()
-        assert len(at.exception) == 0
-        assert seen_base_configs and seen_base_configs[-1] is not None
-        assistant_msgs = [m for m in at.session_state["messages"] if m["role"] == "assistant"]
-        assert "Verified Polars What-If" in assistant_msgs[-1]["content"]
+async def test_nicegui_data_loader_error_shows_graceful_banner() -> None:
+    """Verifies DataLoaderError renders a clear error banner without crashing."""
+    with patch(
+        "mest.ui.app.get_historical_data",
+        side_effect=DataLoaderError("Corrupt historical CSV"),
+    ):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("Failed to load historical data: Corrupt historical CSV")
