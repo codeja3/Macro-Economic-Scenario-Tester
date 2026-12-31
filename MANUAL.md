@@ -36,7 +36,7 @@ Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your web browser.
 
 ## 3. Using the Dashboard Sliders
 
-The left drawer (collapsible via the top-left menu button) contains all parameters to configure your portfolio planning and simulation settings. Hovering over any slider label displays a tooltip describing the parameter.
+The left drawer (collapsible via the top-left menu button) contains all parameters to configure your portfolio planning and simulation settings. Every slider across the app (drawer, Guardrails, and Safe Monthly Spending Solver) is paired with a **synced direct type-in box** so you can either drag for quick exploration or type exact dollar, month, or basis-point values (e.g., `1142750` or `0.03%`). Hovering over any label displays a tooltip describing the parameter.
 
 ### Portfolio & Spending
 * **Starting Principal:** The total size of your investment portfolio at the moment retirement starts (e.g. $1,000,000). All balances and withdrawals are modeled in **today's real purchasing-power dollars**.

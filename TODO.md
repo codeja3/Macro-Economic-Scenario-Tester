@@ -80,3 +80,4 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 10.4**: Add Plotly Tornado chart (`build_sensitivity_tornado_figure`), Stress Lab & Ledger component (`src/mest/ui/components/diagnostics.py`), and 4-tab NiceGUI workspace navigation (`src/mest/ui/app.py`) with TDD unit & headless `User` tests.
 - [x] **Task 10.5**: Sync `README.md`, `MANUAL.md`, and `TODO.md`, run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`), and launch `uv run mest` from the branch for live testing.
 - [x] **Task 10.6**: Rename `AI Co-Pilot` tab to `AI Analyst` and replace inline CoT/SR accordions with a discreet `Reasoning` pop-up modal uniting Chain of Thought and Self-Reflection.
+- [x] **Task 10.7**: Style workspace tabs as pronounced segmented navigation pills and pair every slider across sidebar, guardrails, and solver with a synced fine-precision type-in box (`labeled_slider`).
