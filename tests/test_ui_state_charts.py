@@ -9,8 +9,13 @@ import pytest
 
 from mest.core.cashflows import CashFlowEvent
 from mest.core.crises import run_crisis_overlays
+from mest.core.diagnostics import run_sensitivity_scan
 from mest.core.simulator import SimulationConfig, run_simulation
-from mest.ui.charts import build_percentile_fan_figure, build_sample_paths_figure
+from mest.ui.charts import (
+    build_percentile_fan_figure,
+    build_sample_paths_figure,
+    build_sensitivity_tornado_figure,
+)
 from mest.ui.state import (
     AppState,
     clear_caches,
@@ -193,3 +198,24 @@ def test_plotly_fan_chart_renders_named_historical_crisis_overlays() -> None:
     trace_names = [str(t.name) for t in fig.data]
     assert any("1966 Stagflation" in name for name in trace_names)
     assert any("2000 Dot-Com" in name for name in trace_names)
+
+
+def test_plotly_sensitivity_tornado_figure() -> None:
+    """Verifies build_sensitivity_tornado_figure builds a horizontal diverging bar chart."""
+    cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        monthly_withdrawal=5_000.0,
+        simulation_duration_months=240,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.14,
+        inflation_annual=0.03,
+        num_paths=500,
+        seed=42,
+    )
+    scan = run_sensitivity_scan(cfg, scan_paths=300)
+    fig = build_sensitivity_tornado_figure(scan)
+    assert isinstance(fig, go.Figure)
+    assert len(fig.data) == 2
+    assert all(t.orientation == "h" for t in fig.data)
+    assert len(fig.data[0].y) == len(scan.bars)

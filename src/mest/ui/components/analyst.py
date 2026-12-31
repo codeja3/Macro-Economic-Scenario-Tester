@@ -151,6 +151,7 @@ def build_analyst_and_chat(
     state: AppState,
     hist_df: pl.DataFrame,
     get_active_context: Callable[[], tuple[SimulationConfig, SimulationResults, dict[str, Any]]],
+    on_chat_submit: Callable[[], Any] | None = None,
 ) -> tuple[Callable[[], Any], Callable[[], None]]:
     """Builds the airy AI Scenario Analyst card and integrated RAM chat conversation.
 
@@ -167,7 +168,7 @@ def build_analyst_and_chat(
                         "text-lg font-semibold tracking-tight text-slate-900"
                     )
                     ui.label(
-                        "Local Ollama narrative, verifiable Polars What-If tool calls, and RAM-only follow-up chat"
+                        "Local Ollama narrative, verified Polars What-If / Safe-Spend / Sensitivity tools, and RAM-only chat"
                     ).classes("text-xs text-slate-500")
 
             run_btn = ui.button("Run AI Scenario Analysis", icon="play_arrow").props(
@@ -239,6 +240,8 @@ def build_analyst_and_chat(
         prompt = str(chat_input.value or "").strip()
         if not prompt:
             return
+        if on_chat_submit is not None:
+            on_chat_submit()
         chat_input.set_value("")
         send_btn.disable()
         empty_notice.set_visibility(False)

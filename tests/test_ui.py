@@ -1,5 +1,6 @@
 """Headless NiceGUI User tests for the MEST NiceGUI + Plotly frontend."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ def test_nicegui_modules_privacy_no_external_urls_pandas_or_streamlit() -> None:
         ui_dir / "components" / "sidebar.py",
         ui_dir / "components" / "metrics.py",
         ui_dir / "components" / "planning.py",
+        ui_dir / "components" / "diagnostics.py",
         ui_dir / "components" / "workbench.py",
         ui_dir / "components" / "analyst.py",
     ]
@@ -106,10 +108,19 @@ async def test_nicegui_workbench_solver_and_scenario_comparison() -> None:
 
             # Pin current scenario
             user.find("Pin Current Scenario").click()
-            await user.should_see(ui.table)
-            tables = list(user.find(ui.table).elements)
-            assert len(tables) == 1
-            assert [r["Scenario"] for r in tables[0].rows] == ["Active (Current)", "Plan 1"]
+            comp_table = None
+            for _ in range(10):
+                matches = [
+                    t
+                    for t in user.find(ui.table).elements
+                    if t._props.get("row-key") == "Scenario"
+                ]
+                if matches:
+                    comp_table = matches[0]
+                    break
+                await asyncio.sleep(0.05)
+            assert comp_table is not None
+            assert [r["Scenario"] for r in comp_table.rows] == ["Active (Current)", "Plan 1"]
 
             # Clear pinned scenarios
             user.find("Clear Pinned").click()
@@ -269,3 +280,24 @@ async def test_nicegui_phase8_cashflows_guardrails_crises_and_plan_actions() -> 
             # Toggle 1966 Stagflation historical crisis overlay onto the Plotly fan chart
             user.find("1966 Stagflation").click()
             await user.should_see("1966-01-01")
+
+
+async def test_nicegui_phase10_multitab_stress_lab_tornado_and_ledger() -> None:
+    """Verifies 4-tab navigation, Sensitivity Tornado execution, and Annual Cash-Flow Ledger."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("Overview & Trajectory")
+            await user.should_see("Cash Flows & Guardrails")
+            await user.should_see("Stress Lab & Ledger")
+            await user.should_see("AI Co-Pilot")
+
+            # Navigate to Stress Lab & Ledger tab
+            user.find("Stress Lab & Ledger").click()
+            await user.should_see("Sensitivity Tornado")
+            await user.should_see("Year-by-Year Cash-Flow Ledger")
+            await user.should_see("Export CSV")
+
+            # Run Sensitivity Tornado scan off the event loop
+            user.find("Run Sensitivity Scan").click()
+            await user.should_see("Top Risk Driver:", retries=25)
