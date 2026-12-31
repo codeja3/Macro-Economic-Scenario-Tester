@@ -10,11 +10,12 @@ MEST is a decoupled, three-tier, local-first analytical application.
 
 ```mermaid
 graph TD
-    UI[Streamlit Frontend App] -->|User Settings & Params| Core[Polars Data Engine]
-    Core -->|Monte Carlo Simulation Matrices| Stats[Statistical Summary JSON]
-    Stats -->|JSON Payload| Orchestrator[Ollama LLM Orchestration]
-    UI -->|Interactive Prompt| Orchestrator
-    Orchestrator -->|Asynchronous Streamed CoT + SR + Answer| UI
+    UI[NiceGUI Frontend App] -->|User Settings & Params| Core[Polars Data Engine & Solver]
+    Core -->|Simulation Matrices & Percentiles| Stats[Statistical Summary JSON]
+    Stats -->|JSON Payload| Orchestrator[Async Ollama httpx Orchestration]
+    Orchestrator -->|simulate_what_if Tool Calls| Core
+    UI -->|Interactive Prompt & RAM History| Orchestrator
+    Orchestrator -->|Async Streamed CoT + SR + What-If + Answer| UI
 ```
 
 ### Module Structure
@@ -30,16 +31,26 @@ src/mest/
 ├── llm/
 │   ├── __init__.py
 │   ├── classifier.py        # Deterministic scenario categorization
-│   └── orchestrator.py      # /api/chat, What-If tool calling, Decomposed + CoT + SR streaming
+│   └── orchestrator.py      # Sync & native async httpx /api/chat, What-If tools, CoT/SR streaming
 │
 └── ui/
-    └── dashboard.py         # Streamlit workbench (fan chart, scenario comparison, solver, chat)
+    ├── __init__.py
+    ├── app.py               # NiceGUI entrypoint (`uv run mest`), dark theme, offline CSS
+    ├── state.py             # Per-client RAM-only AppState + LRU simulation & TTL Ollama caches
+    ├── charts.py            # Pure-Python Plotly figure builders (fan chart & 100 sample paths)
+    └── components/
+        ├── __init__.py
+        ├── sidebar.py       # Left drawer sliders, 3-mode selector, filtered Ollama model dropdown
+        ├── metrics.py       # 5 KPI cards + rolling-cohort worst/best banner
+        ├── workbench.py     # Safe Bridge Withdrawal Solver + Side-by-Side Scenario Comparison
+        └── analyst.py       # Baseline narrative + live async streaming CoT/SR/What-If chat frame
 
 tests/                       # Pytest suite
 ├── conftest.py
 ├── test_core.py
 ├── test_llm.py
 ├── test_ui.py
+├── test_ui_state_charts.py
 ├── test_scripts.py
 └── test_integration.py
 ```
@@ -196,36 +207,38 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
    - `parse_tokens` must loop over the buffer selecting the **earliest-occurring** tag (`<thought>`, `</thought>`, `<reflection>`, `</reflection>`, `<response>`, `</response>`) and drain all remaining tags at EOF so output is invariant to arbitrary chunk boundaries and raw tags never leak.
    - `stream_cot_sr` uses Ollama's structured `/api/chat` endpoint (`messages=[system, *chat_history, user]`), wraps `requests.post(..., stream=True)` in a `with` context manager, handles mid-stream `requests.RequestException` gracefully, logs malformed JSON lines via `loguru`, and streams Ollama's native `"thinking"` JSON field (`chunk["message"]["thinking"]` or `chunk["thinking"]`) directly into `"thought"` chunks alongside XML-parsed `"content"`/`"response"` tokens.
    - **What-If Tool Calling (`simulate_what_if`)**: When `base_config` is provided to `generate_analysis_stream(..., base_config=..., historical_df=...)`, Ollama is offered the `simulate_what_if` tool schema allowing it to override whitelisted scenario parameters and execute `run_simulation()` locally in Polars. Tool results are yielded as `{"type": "tool_result", "content": ...}` chunks and appended as a `role: "tool"` message for the grounded final response. If a local model does not support tools (HTTP 400), the orchestrator transparently retries `/api/chat` without `tools`.
+   - **Async Streaming (`httpx.AsyncClient`)**: `astream_analysis`, `astream_cot_sr`, `adecompose_query`, and `afetch_ollama_models` provide native non-blocking `asyncio` streaming for NiceGUI without freezing the event loop, while preserving the synchronous `generate_analysis_stream` API for CLI/tests.
    - **Chat Model Filtering**: `filter_chat_models(models: list[str]) -> list[str]` removes embedding-only models (`embed`, `bge-`) from the UI model dropdown when chat-capable models are available.
 
 ---
 
-## 4. UI Layer Specification (Streamlit)
+## 4. UI Layer Specification (NiceGUI + Plotly)
 
-- **Controls**: Starting balance slider, simulation duration slider, bridge duration slider (clamped to simulation duration), bridge & post-bridge withdrawal sliders, simulation mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap`, `Historical Rolling Cohorts`), annual return / volatility / inflation sliders (stochastic), equity weight slider (historical modes, default 60%), block size slider (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
-- **Workbench Features**:
-  - **Chart View Selector**: Default **Percentile Fan Chart (`P10 / P25 / P50 / P75 / P90`)** with toggle to **100 Sample Paths**, plus worst/best cohort callouts in `historical_rolling` mode.
-  - **Safe Bridge Withdrawal Solver**: Target success probability slider + solver button invoking `solve_safe_bridge_withdrawal()` to display the exact maximum safe monthly bridge spend.
-  - **Side-by-Side Scenario Comparison**: RAM-only pinned scenarios (up to 3) rendered in a comparison table with deltas against the current active scenario.
-- **Caching & Paths**:
-  - Wrap simulator calls with `@st.cache_data` keyed on `SimulationConfig`.
-  - Cache `get_ollama_models()` with `@st.cache_data(ttl=30)` to prevent blocking HTTP calls on every slider drag.
-  - Resolve `data/historical_regimes.csv` relative to the repository/package path rather than the process CWD.
+- **Framework & Launch**: Built with **NiceGUI** (`uv run mest`, binding locally to `127.0.0.1:8501`) with a clean SRP layout (`app.py`, `state.py`, `charts.py`, and `components/`). Replaces Streamlit and Altair cleanly.
+- **Controls (`components/sidebar.py`)**: Left drawer with debounced sliders/selects for starting balance, simulation duration, bridge duration (clamped to simulation duration), bridge & post-bridge withdrawals, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
+- **Charts (`charts.py` — Plotly)**:
+  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / Median / dashed `P10`)** built as pure-Python `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted).
+  - Worst/best historical cohort callout banner in `historical_rolling` mode.
+- **Workbench Features (`components/workbench.py`)**:
+  - **Safe Bridge Withdrawal Solver**: Target success probability slider + async button running `solve_safe_bridge_withdrawal()` off the event loop via `nicegui.run.io_bound`.
+  - **Side-by-Side Scenario Comparison**: RAM-only pinned scenarios (up to 3 per browser client) rendered in a `ui.table` with exact `Delta Success` and `Delta Median` vs. the active scenario.
+- **Caching & Paths (`state.py`)**:
+  - Pure-Python `functools.lru_cache` keyed on immutable `SimulationConfig` for simulation results + cached CSV loading anchored relative to the package root (CWD-independent).
+  - 30-second TTL cache for `afetch_ollama_models()`.
 - **Privacy & Rendering**:
-  - Strictly zero external network calls (no remote CSS font `@import`s).
-  - Use Polars (not Pandas) for chart path unpivoting/percentile aggregation and `width="stretch"` on `st.altair_chart`.
-  - Include all active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`, `bootstrap_block_size_months`, and rolling cohort extremes when applicable) in `stats_payload`.
-- **UI State & Chat**:
-  - Render **Simulation Visualization**, **Scenario Comparison & Solver**, **AI Scenario Analyst**, and the **Chat Frame** vertically on the main view (with `st.chat_input` at top level, never hidden inside `st.tabs`) so the chat input stays pinned and immediately accessible while inspecting the chart.
-  - Persist the latest baseline narrative in `st.session_state` so it remains visible across chat reruns.
-  - Store conversation memory strictly in Streamlit's `st.session_state` (RAM-only) AND pass baseline + prior turns + `base_config` into `generate_analysis_stream`.
-  - Render `tool_result` (verified Polars What-If cards) and decomposed `sub_question` blocks cleanly and preserve them in session history.
+  - Strictly zero external network calls (no remote Google Fonts or CDN imports; NiceGUI serves Vue/Quasar/Plotly bundles locally).
+  - Pure Polars data transformations (no Pandas in UI).
+  - Full active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`, `bootstrap_block_size_months`, rolling extremes) passed in `stats_payload`.
+- **UI State & Async Chat (`components/analyst.py`)**:
+  - Render **KPI Cards**, **Plotly Trajectory**, **Decision Workbench**, **AI Scenario Analyst**, and **Chat Frame** vertically on the main view, with the chat input pinned in a `ui.footer()`.
+  - Keep per-client conversation memory, pinned scenarios, solver output, and persisted baseline analysis strictly in RAM (discarded on tab close/reload) AND forward baseline + prior turns + `base_config` into `astream_analysis`.
+  - Render `tool_result` (verified Polars What-If cards), live native `"thinking"` status, CoT/SR accordions, and decomposed `sub_question` blocks cleanly.
 
 ---
 
 ## 5. Development Phases
 
-The project is built in six discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
+The project is built in seven discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
 
 ### Phase 1: Data Engine & Simulation Core (TDD)
 - **Goal**: Implement historical data parsing and the Monte Carlo simulation core.
@@ -274,12 +287,20 @@ The project is built in six discrete, incremental phases adhering strictly to SD
   - Upgraded Streamlit workbench in `src/mest/ui/dashboard.py`: Percentile Fan Chart + Sample Paths toggle, Rolling Cohorts mode & extremes callout, Safe Withdrawal Solver panel, Side-by-Side Scenario Comparison (RAM-only), and verified Polars What-If cards in chat.
   - Full TDD coverage across `test_core.py`, `test_llm.py`, `test_ui.py`, and `test_integration.py` with `ruff`, `mypy --strict`, and `bandit` green.
 
+### Phase 7: NiceGUI + Plotly + Async `httpx` Migration (SDD/TDD)
+- **Goal**: Replace Streamlit and Altair cleanly with a modular NiceGUI + Plotly reactive frontend backed by native `httpx.AsyncClient` Ollama streaming, keeping zero external network calls and 95%+ test coverage.
+- **Deliverables**:
+  - Modular UI package (`src/mest/ui/app.py`, `state.py`, `charts.py`, `components/{sidebar,metrics,workbench,analyst}.py`) and `uv run mest` CLI script entrypoint.
+  - Native async `httpx` streaming (`astream_analysis`, `astream_cot_sr`, `adecompose_query`, `afetch_ollama_models`) in `src/mest/llm/orchestrator.py`.
+  - Pure-Python Plotly figure builders (`build_percentile_fan_figure`, `build_sample_paths_figure`) and LRU/TTL caching in `state.py`.
+  - Headless NiceGUI `User` UI tests (`tests/test_ui.py`) + unit tests (`tests/test_ui_state_charts.py`), removal of `streamlit`/`altair`/`dashboard.py`, updated docs, and clean `pip-audit` / `ruff` / `mypy` / `bandit` gates.
+
 ---
 
 ## 6. Verification and Test Plan
 
-- **Math Engine Tests**: Validate 100% success at `$0` withdrawals, 0% success on month-1 depletion, statistical lognormal mean accuracy, inflation/CPI sensitivity, configurable `equity_weight`, fail-fast validation, and `< 2s` runtime SLA for 10,000 × 360 paths.
+- **Math Engine Tests**: Validate 100% success at `$0` withdrawals, 0% success on month-1 depletion, statistical lognormal mean accuracy, inflation/CPI sensitivity, configurable `equity_weight`, block bootstrap, rolling historical cohorts, solver convergence, fail-fast validation, and `< 2s` runtime SLA for 10,000 × 360 paths.
 - **Regime Tests**: Ensure the classifier returns the correct string for border values and rejects `NaN`/`Inf`/negative volatility.
-- **Orchestrator & Mock Tests**: Verify offline socket/DNS blocking, chunk-invariant `parse_tokens` (including Hypothesis property tests), HTTP response closing (`with`), mid-stream error recovery, list decomposition, and multi-turn `chat_history` forwarding.
-- **UI & Script Tests**: Headless `AppTest` coverage for `dashboard.py` (both modes, CWD safety, zero external URLs) and unit tests for `download_historical_data.py`.
+- **Orchestrator & Mock Tests**: Verify offline socket/DNS blocking, chunk-invariant `parse_tokens` (including Hypothesis property tests), sync & async `httpx` streaming, HTTP response closing, mid-stream error recovery, What-If tool calling + fallback, list decomposition, and multi-turn `chat_history` forwarding.
+- **UI & Script Tests**: Unit tests for `state.py` & Plotly `charts.py`, headless NiceGUI `User` tests for `app.py` (all 3 modes, chart toggle, solver, scenario comparison, async chat + What-If cards, CWD safety, zero external URLs), and unit tests for `download_historical_data.py`.
 - **Static & Security Gates**: `pytest --cov`, `ruff check`, `mypy --strict`, `bandit`, `deptry`, and `pip-audit` against frozen `uv.lock`.
