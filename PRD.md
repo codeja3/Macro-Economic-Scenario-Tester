@@ -2,7 +2,7 @@
 ## 1. Project Overview
 **Name:** Macro-Economic Scenario Tester (MEST)
 **Type:** Financial Analytics Dashboard
-**Objective:** Develop a reactive, high-performance decumulation stress-testing application. The tool will evaluate custom withdrawal strategies—specifically multi-stage bridge periods—against both historical economic regimes and stochastic (Monte Carlo) simulations.
+**Objective:** Develop a reactive, high-performance decumulation stress-testing application. The tool will evaluate custom retirement spending strategies—base spending layered with structured income streams, lumpy events, and dynamic spending guardrails—against both historical economic regimes and stochastic (Monte Carlo) simulations.
 
 ## 2. Problem Statement
 Standard decumulation calculators rely on deterministic, linear return assumptions, which mask Sequence of Returns Risk (SORR). Furthermore, off-the-shelf tools poorly handle complex early decumulation phases where withdrawals are staged across different account types before standard retirement age. There is a need for a highly responsive, local-first engine that strictly evaluates these phased withdrawal strategies against massive probabilistic datasets and historical market shocks.

@@ -1,6 +1,6 @@
 # MEST User Manual: Macro-Economic Scenario Tester
 
-Welcome to the **Macro-Economic Scenario Tester (MEST)** user manual. MEST is a high-performance, privacy-first, local-first decumulation stress-testing analytics application. It allows you to model custom phased retirement withdrawals (such as early-retirement bridge periods) and stress-test them against stochastic Monte Carlo distributions or 150+ years of historical U.S. economic data.
+Welcome to the **Macro-Economic Scenario Tester (MEST)** user manual. MEST is a high-performance, privacy-first, local-first decumulation stress-testing analytics application. It allows you to model custom retirement spending plans—layering income streams, lumpy events, expense-ratio fee drag, and dynamic spending guardrails—and stress-test them against stochastic Monte Carlo distributions or 155+ years of historical U.S. economic data (`1871–2026`).
 
 ---
 
@@ -103,6 +103,6 @@ Directly below the Decision Workbench is the **AI Scenario Analyst** card with a
 
 ### Chatting with the LLM Analyst
 Use the **"Ask a question about this scenario..."** input box pinned in the bottom bar to converse inside the **Conversation** feed:
-* Ask follow-up questions like: *"Why does this portfolio fail?"* or *"How would increasing the bridge period by 2 years affect my worst-case scenario?"*
+* Ask follow-up questions like: *"Why does this portfolio fail?"* or *"How would a 1% advisory fee or delaying Social Security by 2 years affect my worst-case scenario?"*
 * Follow-up questions automatically include both the saved baseline analysis and prior conversation turns so you can iterate naturally.
 * **Privacy Check:** All chat histories and pinned scenarios are stored strictly in per-client Python RAM inside NiceGUI (`AppState`) and are never written to disk or sent to external cloud servers.

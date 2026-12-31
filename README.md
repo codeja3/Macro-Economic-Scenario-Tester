@@ -7,7 +7,7 @@
 [![Polars](https://img.shields.io/badge/engine-Polars-orange.svg)](https://pola.rs/)
 [![Local LLM](https://img.shields.io/badge/LLM-Ollama-000000.svg)](https://ollama.com/)
 
-MEST (Macro-Economic Scenario Tester) is a high-performance, privacy-first, local-first decumulation stress-testing analytics application. It allows you to model custom phased retirement withdrawals (such as early-retirement bridge periods) and stress-test them against stochastic Monte Carlo distributions or 150+ years of historical U.S. economic data.
+MEST (Macro-Economic Scenario Tester) is a high-performance, privacy-first, local-first decumulation stress-testing analytics application. It allows you to model custom retirement spending plans—layering income streams (Social Security, pensions), lumpy events, expense-ratio fee drag, and bear-market spending guardrails—and stress-test them against stochastic Monte Carlo distributions or 155+ years of historical U.S. economic data (`1871–2026`).
 
 Additionally, MEST integrates with local Ollama instances to run an **AI Scenario Analyst** which utilizes a structured cognitive reasoning architecture (Chain of Thought & Self-Reflection) to generate plain-English risk assessments.
 

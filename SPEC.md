@@ -74,7 +74,7 @@ date,sp500_tr_return,cpi_index,treasury_10yr_yield
 * **Date**: Format `YYYY-MM-DD` (strictly valid ISO date, unique, and chronologically sorted)
 * **sp500_tr_return**: S&P 500 Total Return (monthly fractional rate; must be finite and $> -1.0$)
 * **cpi_index**: Consumer Price Index monthly fractional inflation change (must be finite and $> -1.0$)
-* **treasury_10yr_yield**: Annualized yield of 10-Year Treasury bonds (must be finite and $> -1.0$; converted to monthly yield as $y_{\text{monthly}} = (1 + y_{\text{annual}})^{1/12} - 1$)
+* **treasury_10yr_yield**: Annualized yield of 10-Year Treasury bonds (must be finite and $> -1.0$; converted to monthly constant-maturity 10-Year Treasury total returns via `compute_treasury_10yr_total_returns` combining monthly coupon income with exact semiannual duration/convexity price changes)
 
 #### Data Loader Integrity Contract (`load_historical_data`)
 - Must reject missing files, empty/header-only CSVs, missing required columns, null/`NaN`/`Inf` values, invalid `YYYY-MM-DD` dates, duplicate or unsorted dates, and returns/yields/CPI $\le -1.0$ by raising `DataLoaderError` (preserving original exception cause via `raise ... from e`).
@@ -232,11 +232,12 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 ## 4. UI Layer Specification (NiceGUI + Plotly)
 
 - **Framework & Launch**: Built with **NiceGUI** (`uv run mest`, binding locally to `127.0.0.1:8501`) with a clean SRP layout (`app.py`, `state.py`, `charts.py`, and `components/`). Replaces Streamlit and Altair cleanly.
-- **Controls (`components/sidebar.py`)**: Left drawer with sliders/selects for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
+- **Controls (`components/sidebar.py`)**: Left drawer with sliders/selects for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), annual portfolio fee / expense ratio (`0.00%–2.50%`), number of paths, seed, and cached chat-filtered Ollama model selector.
 - **Charts (`charts.py` — Plotly)**:
-  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted).
+  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted) and clickable **Named Historical Crisis Overlays** (`1929 Depression`, `1966 Stagflation`, `1973 Oil Shock`, `2000 Dot-Com`, `2008 Financial Crisis`).
   - Worst/best historical cohort callout banner in `historical_rolling` mode.
-- **Workbench Features (`components/workbench.py`)**:
+- **Planning & Workbench Features (`components/planning.py`, `components/workbench.py`)**:
+  - **Income Streams & Lumpy Events** (COLA or fixed nominal) + **Dynamic Spending Guardrails** (Guyton–Klinger drawdown cuts with live spending-cut readout) + header **Save Plan / Load Plan (`.json`)**.
   - **Safe Monthly Spending Solver**: Target success probability slider + async button running `solve_safe_monthly_withdrawal()` off the event loop via `nicegui.run.io_bound`.
   - **Side-by-Side Scenario Comparison**: RAM-only pinned scenarios (up to 3 per browser client) rendered in a `ui.table` with exact `Delta Success` and `Delta Median` vs. the active scenario.
 - **Caching & Paths (`state.py`)**:
@@ -255,7 +256,7 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 
 ## 5. Development Phases
 
-The project is built in seven discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
+The project is built in nine discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
 
 ### Phase 1: Data Engine & Simulation Core (TDD)
 - **Goal**: Implement historical data parsing and the Monte Carlo simulation core.
