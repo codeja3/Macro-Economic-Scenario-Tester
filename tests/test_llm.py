@@ -4,12 +4,16 @@ from collections.abc import Generator
 import json
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 import requests
 
 from mest.core.simulator import SimulationConfig
 from mest.llm.classifier import classify_scenario
 from mest.llm.orchestrator import (
+    afetch_ollama_models,
+    astream_analysis,
+    clear_ollama_model_cache,
     decompose_query,
     filter_chat_models,
     generate_analysis_stream,
@@ -526,4 +530,167 @@ def test_generate_analysis_stream_falls_back_when_model_lacks_tool_support() -> 
     assert "tools" not in call_payloads[1]
     assert "Fallback chat works." in "".join(
         c["content"] for c in chunks if c["type"] == "response"
+    )
+
+
+async def test_afetch_ollama_models_filters_and_caches() -> None:
+    """Verifies afetch_ollama_models filters embedding models and caches via TTL."""
+    clear_ollama_model_cache()
+    call_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        assert request.url.path.endswith("/api/tags")
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "gemma4:e4b"},
+                    {"name": "bge-m3:latest"},
+                    {"name": "qwen3-embedding:4b"},
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        m1 = await afetch_ollama_models(client=client)
+        m2 = await afetch_ollama_models(client=client)
+    assert m1 == ["gemma4:e4b"]
+    assert m2 == ["gemma4:e4b"]
+    assert call_count == 1
+    clear_ollama_model_cache()
+
+
+async def test_astream_analysis_with_what_if_tool_and_native_thinking() -> None:
+    """Verifies native async httpx streaming handles tool calls, thinking, and XML tags."""
+    base_cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=8_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.14,
+        inflation_annual=0.03,
+        num_paths=200,
+        seed=42,
+    )
+    requests_seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        requests_seen.append(body)
+        if len(requests_seen) == 1:
+            ndjson = (
+                json.dumps(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "simulate_what_if",
+                                        "arguments": {"bridge_monthly_withdrawal": 4500},
+                                    }
+                                }
+                            ],
+                        },
+                        "done": True,
+                    }
+                )
+                + "\n"
+            )
+            return httpx.Response(200, content=ndjson.encode("utf-8"))
+        ndjson = "\n".join(
+            [
+                json.dumps(
+                    {"message": {"role": "assistant", "thinking": "Async step 1.", "content": ""}}
+                ),
+                json.dumps(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "<reflection>Verified.</reflection>"
+                            "<response>Async What-If shows higher survival.</response>",
+                        },
+                        "done": True,
+                    }
+                ),
+            ]
+        )
+        return httpx.Response(200, content=ndjson.encode("utf-8"))
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        chunks = [
+            chunk
+            async for chunk in astream_analysis(
+                prompt="What if I drop bridge spend to $4,500?",
+                stats={"success_probability": 0.78},
+                model="gemma4:e4b",
+                base_config=base_cfg,
+                client=client,
+            )
+        ]
+
+    assert len(requests_seen) == 2
+    assert any(c["type"] == "tool_result" for c in chunks)
+    assert "Async step 1." in "".join(c["content"] for c in chunks if c["type"] == "thought")
+    assert "Verified." in "".join(c["content"] for c in chunks if c["type"] == "reflection")
+    assert "Async What-If shows higher survival." in "".join(
+        c["content"] for c in chunks if c["type"] == "response"
+    )
+
+
+async def test_astream_analysis_tool_fallback_and_connection_error() -> None:
+    """Verifies async httpx retries on HTTP 400 tool error and handles offline errors."""
+    base_cfg = SimulationConfig(
+        starting_principal=500_000.0,
+        bridge_duration_months=24,
+        bridge_monthly_withdrawal=3_000.0,
+        post_bridge_monthly_withdrawal=2_000.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.03,
+        num_paths=100,
+        seed=42,
+    )
+    seen = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen
+        seen += 1
+        body = json.loads(request.content.decode("utf-8"))
+        if "tools" in body:
+            return httpx.Response(400, json={"error": "does not support tools"})
+        ndjson = json.dumps(
+            {"message": {"role": "assistant", "content": "<response>Async fallback OK.</response>"}}
+        )
+        return httpx.Response(200, content=ndjson.encode("utf-8"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        chunks = [
+            c
+            async for c in astream_analysis(
+                "Explain scenario.", {"success_probability": 0.9}, base_config=base_cfg, client=client
+            )
+        ]
+    assert seen == 2
+    assert "Async fallback OK." in "".join(c["content"] for c in chunks if c["type"] == "response")
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(failing_handler)) as client:
+        err_chunks = [
+            c async for c in astream_analysis("Hi", {"success_probability": 0.9}, client=client)
+        ]
+    assert "Failed to connect" in "".join(
+        c["content"] for c in err_chunks if c["type"] == "response"
     )
