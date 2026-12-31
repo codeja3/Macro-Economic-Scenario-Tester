@@ -4,10 +4,12 @@ Constructs airy, light-themed interactive Plotly `Figure` objects directly from
 `SimulationResults` without Pandas or external assets.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 import plotly.graph_objects as go
 
+from mest.core.crises import CrisisOverlayResult
 from mest.core.simulator import SimulationResults
 
 _COMMON_LAYOUT: dict[str, Any] = {
@@ -54,11 +56,15 @@ _COMMON_LAYOUT: dict[str, Any] = {
 }
 
 
-def build_percentile_fan_figure(results: SimulationResults) -> go.Figure:
-    """Builds a layered Plotly P10-P90 / P25-P75 / P50 shaded percentile fan chart.
+def build_percentile_fan_figure(
+    results: SimulationResults,
+    crisis_overlays: Sequence[CrisisOverlayResult] | None = None,
+) -> go.Figure:
+    """Builds a layered Plotly P10-P90 / P25-P75 / P50 fan chart with optional crisis overlays.
 
     Args:
         results: Completed SimulationResults containing `monthly_percentiles`.
+        crisis_overlays: Optional sequence of named historical crisis trajectories.
 
     Returns:
         Interactive Plotly Figure.
@@ -134,6 +140,21 @@ def build_percentile_fan_figure(results: SimulationResults) -> go.Figure:
             hovertemplate="Median (P50): $%{y:,.0f}<extra></extra>",
         )
     )
+
+    if crisis_overlays:
+        for overlay in crisis_overlays:
+            suffix = f" ({overlay.evaluated_months}m)" if overlay.is_partial else ""
+            trace_name = f"{overlay.label}{suffix}"
+            fig.add_trace(
+                go.Scatter(
+                    x=overlay.months,
+                    y=overlay.balances,
+                    mode="lines",
+                    line={"width": 2.2, "color": overlay.color, "dash": "solid"},
+                    name=trace_name,
+                    hovertemplate=f"{trace_name}: $%{{y:,.0f}}<extra></extra>",
+                )
+            )
 
     fig.update_layout(**_COMMON_LAYOUT, hovermode="x unified")
     return fig

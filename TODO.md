@@ -61,6 +61,6 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 8.1**: Lock Phase 8 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, and `MEMORY.md` on branch `phase-8-cashflows-guardrails-crises`.
 - [x] **Task 8.2**: Implement `CashFlowEvent` (`src/mest/core/cashflows.py`) and vectorized cash-flow + dynamic drawdown guardrail mechanics in `src/mest/core/simulator.py` with TDD unit & SLA tests.
 - [x] **Task 8.3**: Implement named historical crisis catalog & replay engine (`src/mest/core/crises.py`) with TDD unit tests covering full & partial horizons, equity weights, cash flows, and guardrails.
-- [ ] **Task 8.4**: Add schema-versioned `.json` plan export/import + crisis state in `src/mest/ui/state.py` and crisis overlay traces in `src/mest/ui/charts.py` with TDD unit tests.
+- [x] **Task 8.4**: Add schema-versioned `.json` plan export/import + crisis state in `src/mest/ui/state.py` and crisis overlay traces in `src/mest/ui/charts.py` with TDD unit tests.
 - [ ] **Task 8.5**: Build NiceGUI Phase 8 UI (`components/planning.py`, crisis overlay toggles & summary badges on trajectory card, header Export/Import Plan actions, AI stats payload enrichment) with headless `User` tests.
 - [ ] **Task 8.6**: Update `README.md`, `MANUAL.md`, and `MEMORY.md` and run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`).

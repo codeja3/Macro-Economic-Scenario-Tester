@@ -1,17 +1,20 @@
-"""Per-client RAM-only application state and pure-Python caching for NiceGUI UI.
+"""Per-client RAM-only application state, caching, and opt-in JSON plan serialization.
 
 This module replaces Streamlit's `@st.cache_data` and `st.session_state` with
-explicit, framework-agnostic LRU/TTL caches and a per-client `AppState`
-dataclass that stays strictly in memory for the lifetime of a browser session.
+explicit, framework-agnostic LRU caches and a per-client `AppState` dataclass
+that stays strictly in memory for the lifetime of a browser session.
 """
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+import json
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 
+from mest.core.cashflows import CashFlowEvent, cashflow_from_dict, cashflow_to_dict
+from mest.core.crises import CRISIS_BY_ID
 from mest.core.data_loader import load_historical_data
 from mest.core.simulator import (
     SimulationConfig,
@@ -23,6 +26,7 @@ from mest.core.simulator import (
 from mest.llm.classifier import classify_scenario
 
 DATA_CSV_PATH = Path(__file__).resolve().parents[3] / "data" / "historical_regimes.csv"
+PLAN_SCHEMA_VERSION = 1
 
 MODE_LABELS: dict[SimulationMode, str] = {
     "stochastic": "Monte Carlo Stochastic",
@@ -52,6 +56,23 @@ def clear_caches() -> None:
     get_historical_data.cache_clear()
 
 
+def _clamp_int(val: Any, low: int, high: int, default: int) -> int:
+    """Converts and clamps an integer field safely."""
+    try:
+        return max(low, min(high, int(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_float(val: Any, low: float, high: float, default: float) -> float:
+    """Converts and clamps a float field safely."""
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, parsed))
+
+
 @dataclass
 class AppState:
     """Per-client RAM-only UI state for a single MEST browser session."""
@@ -69,6 +90,11 @@ class AppState:
     bootstrap_block_size_months: int = 12
     num_paths: int = 10_000
     seed: int = 42
+    cash_flows: list[CashFlowEvent] = field(default_factory=list)
+    guardrail_enabled: bool = False
+    guardrail_drawdown_threshold_pct: int = 20
+    guardrail_withdrawal_cut_pct: int = 10
+    selected_crises: list[str] = field(default_factory=list)
     selected_model: str = "llama3"
     available_models: list[str] = field(default_factory=list)
     chart_view: str = "Percentile Fan Chart"
@@ -81,7 +107,9 @@ class AppState:
 
     def build_config(self, hist_df: pl.DataFrame) -> SimulationConfig:
         """Builds a validated SimulationConfig from current UI slider values."""
-        clamped_bridge = min(max(0, int(self.bridge_duration_months)), int(self.simulation_duration_months))
+        clamped_bridge = min(
+            max(0, int(self.bridge_duration_months)), int(self.simulation_duration_months)
+        )
         self.bridge_duration_months = clamped_bridge
 
         if self.simulation_mode == "stochastic":
@@ -107,6 +135,10 @@ class AppState:
             num_paths=int(self.num_paths),
             equity_weight=eq_weight,
             bootstrap_block_size_months=int(self.bootstrap_block_size_months),
+            cash_flows=tuple(self.cash_flows),
+            guardrail_enabled=bool(self.guardrail_enabled),
+            guardrail_drawdown_threshold=float(self.guardrail_drawdown_threshold_pct) / 100.0,
+            guardrail_withdrawal_cut=float(self.guardrail_withdrawal_cut_pct) / 100.0,
         )
 
     def build_stats_payload(
@@ -128,6 +160,12 @@ class AppState:
             "inflation_annual": round(config.inflation_annual, 6),
             "equity_weight": config.equity_weight,
             "bootstrap_block_size_months": config.bootstrap_block_size_months,
+            "cash_flows": [cashflow_to_dict(cf) for cf in config.cash_flows],
+            "guardrail_enabled": config.guardrail_enabled,
+            "guardrail_drawdown_threshold": config.guardrail_drawdown_threshold,
+            "guardrail_withdrawal_cut": config.guardrail_withdrawal_cut,
+            "average_spending_cut_pct": round(results.average_spending_cut_pct, 2),
+            "pct_paths_guardrail_triggered": round(results.pct_paths_guardrail_triggered, 4),
             "num_evaluated_paths": results.num_evaluated_paths,
             "worst_cohort_start_date": results.worst_cohort_start_date,
             "best_cohort_start_date": results.best_cohort_start_date,
@@ -138,6 +176,105 @@ class AppState:
             "average_failure_month": results.average_failure_month,
             "regime_classification": regime,
         }
+
+    def to_plan_dict(self) -> dict[str, Any]:
+        """Serializes active plan parameters, cash flows, guardrails, and crises to a dict."""
+        return {
+            "schema_version": PLAN_SCHEMA_VERSION,
+            "starting_principal": int(self.starting_principal),
+            "simulation_duration_months": int(self.simulation_duration_months),
+            "bridge_duration_months": int(self.bridge_duration_months),
+            "bridge_monthly_withdrawal": int(self.bridge_monthly_withdrawal),
+            "post_bridge_monthly_withdrawal": int(self.post_bridge_monthly_withdrawal),
+            "simulation_mode": self.simulation_mode,
+            "mean_return_pct": float(self.mean_return_pct),
+            "volatility_pct": float(self.volatility_pct),
+            "inflation_pct": float(self.inflation_pct),
+            "equity_weight_pct": int(self.equity_weight_pct),
+            "bootstrap_block_size_months": int(self.bootstrap_block_size_months),
+            "num_paths": int(self.num_paths),
+            "seed": int(self.seed),
+            "guardrail_enabled": bool(self.guardrail_enabled),
+            "guardrail_drawdown_threshold_pct": int(self.guardrail_drawdown_threshold_pct),
+            "guardrail_withdrawal_cut_pct": int(self.guardrail_withdrawal_cut_pct),
+            "selected_crises": list(self.selected_crises),
+            "cash_flows": [cashflow_to_dict(cf) for cf in self.cash_flows],
+        }
+
+    def export_plan_json(self) -> str:
+        """Returns pretty-printed schema-versioned JSON for opt-in local download."""
+        return json.dumps(self.to_plan_dict(), indent=2)
+
+    def from_plan_dict(self, data: dict[str, Any]) -> None:
+        """Loads and validates plan settings from a parsed JSON dictionary into RAM state."""
+        if not isinstance(data, dict):
+            raise TypeError("Invalid plan file: root JSON value must be an object.")
+        version = data.get("schema_version")
+        if version != PLAN_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported plan schema_version: {version!r} (expected {PLAN_SCHEMA_VERSION})."
+            )
+
+        raw_mode = str(data.get("simulation_mode", "stochastic"))
+        if raw_mode == "historical_bootstrap":
+            mode: SimulationMode = "historical_bootstrap"
+        elif raw_mode == "historical_rolling":
+            mode = "historical_rolling"
+        else:
+            mode = "stochastic"
+
+        raw_cfs = data.get("cash_flows", [])
+        if not isinstance(raw_cfs, list):
+            raise TypeError("Invalid plan file: 'cash_flows' must be a list.")
+        parsed_cfs = [cashflow_from_dict(item) for item in raw_cfs if isinstance(item, dict)]
+
+        raw_crises = data.get("selected_crises", [])
+        parsed_crises = (
+            [str(c) for c in raw_crises if str(c) in CRISIS_BY_ID]
+            if isinstance(raw_crises, list)
+            else []
+        )
+
+        dur = _clamp_int(data.get("simulation_duration_months"), 60, 360, 360)
+        self.starting_principal = _clamp_int(data.get("starting_principal"), 0, 50_000_000, 1_000_000)
+        self.simulation_duration_months = dur
+        self.bridge_duration_months = _clamp_int(
+            data.get("bridge_duration_months"), 0, min(120, dur), 60
+        )
+        self.bridge_monthly_withdrawal = _clamp_int(
+            data.get("bridge_monthly_withdrawal"), 0, 100_000, 6_000
+        )
+        self.post_bridge_monthly_withdrawal = _clamp_int(
+            data.get("post_bridge_monthly_withdrawal"), 0, 100_000, 4_000
+        )
+        self.simulation_mode = mode
+        self.mean_return_pct = _clamp_float(data.get("mean_return_pct"), -5.0, 15.0, 7.0)
+        self.volatility_pct = _clamp_float(data.get("volatility_pct"), 0.0, 30.0, 12.0)
+        self.inflation_pct = _clamp_float(data.get("inflation_pct"), 0.0, 15.0, 3.0)
+        self.equity_weight_pct = _clamp_int(data.get("equity_weight_pct"), 0, 100, 60)
+        self.bootstrap_block_size_months = _clamp_int(
+            data.get("bootstrap_block_size_months"), 1, 60, 12
+        )
+        self.num_paths = _clamp_int(data.get("num_paths"), 1_000, 20_000, 10_000)
+        self.seed = _clamp_int(data.get("seed"), 1, 1_000_000, 42)
+        self.guardrail_enabled = bool(data.get("guardrail_enabled", False))
+        self.guardrail_drawdown_threshold_pct = _clamp_int(
+            data.get("guardrail_drawdown_threshold_pct"), 5, 80, 20
+        )
+        self.guardrail_withdrawal_cut_pct = _clamp_int(
+            data.get("guardrail_withdrawal_cut_pct"), 0, 50, 10
+        )
+        self.selected_crises = parsed_crises
+        self.cash_flows = parsed_cfs
+        self.solver_result = None
+
+    def import_plan_json(self, raw_json: str) -> None:
+        """Parses raw JSON text and loads validated plan parameters into RAM state."""
+        try:
+            data = json.loads(raw_json)
+        except json.JSONDecodeError as err:
+            raise ValueError(f"Invalid JSON plan file: {err}") from err
+        self.from_plan_dict(data)
 
     def pin_scenario(
         self, label: str, config: SimulationConfig, results: SimulationResults
