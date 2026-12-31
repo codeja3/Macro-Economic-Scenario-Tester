@@ -52,6 +52,22 @@ body, .q-page, .nicegui-content {
 .q-tab-panel {
     padding: 0 !important;
 }
+.mest-nav-tabs .q-tab {
+    border-radius: 11px;
+    min-height: 44px;
+    color: #334155;
+    font-weight: 600;
+    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.mest-nav-tabs .q-tab:hover:not(.q-tab--active) {
+    background: rgba(255, 255, 255, 0.75);
+    color: #0f172a;
+}
+.mest-nav-tabs .q-tab--active {
+    background: #1d4ed8 !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 8px rgba(29, 78, 216, 0.28);
+}
 """
 
 
@@ -345,14 +361,14 @@ async def build_dashboard_page() -> None:
         render_kpi_strip()
 
         with ui.tabs().props(
-            "dense align=left active-color=blue-7 indicator-color=blue-7 no-caps"
+            "align=justify inline-label indicator-color=transparent no-caps"
         ).classes(
-            "w-full bg-white border border-slate-200/90 rounded-2xl px-2 py-1 shadow-xs"
+            "w-full mest-nav-tabs bg-slate-200/80 border border-slate-300/80 rounded-2xl p-1.5"
         ) as nav_tabs:
-            tab_overview = ui.tab("overview", label="Overview & Trajectory", icon="show_chart")
-            tab_planning = ui.tab("planning", label="Cash Flows & Guardrails", icon="event_repeat")
-            tab_stress = ui.tab("stress", label="Stress Lab & Ledger", icon="analytics")
-            tab_ai = ui.tab("ai", label="AI Analyst", icon="auto_awesome")
+            tab_overview = ui.tab("overview", label="Overview & Trajectory", icon="show_chart").classes("px-4")
+            tab_planning = ui.tab("planning", label="Cash Flows & Guardrails", icon="event_repeat").classes("px-4")
+            tab_stress = ui.tab("stress", label="Stress Lab & Ledger", icon="analytics").classes("px-4")
+            tab_ai = ui.tab("ai", label="AI Analyst", icon="auto_awesome").classes("px-4")
 
         with ui.tab_panels(nav_tabs, value=tab_overview, keep_alive=True).classes("w-full"):
             with ui.tab_panel(tab_overview):
