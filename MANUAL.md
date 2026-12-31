@@ -46,13 +46,14 @@ The left drawer (collapsible via the top-left menu button) contains all paramete
 ### Macroeconomic Assumptions
 * **Simulation Mode:**
   * **Monte Carlo Stochastic:** Generates random future returns from an unbiased arithmetic-mean lognormal distribution, deflated monthly by expected inflation into real returns.
-  * **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (default `12` months) with replacement from paired U.S. stock (S&P 500 total return), 10-Year Treasury yields, and CPI inflation dating back to **1871**, preserving real crash streaks and inflation waves.
-  * **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since **1871** for your chosen horizon, displaying the exact **Worst** and **Best** cohort start dates.
+  * **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (default `12` months) with replacement from paired U.S. stock (S&P 500 total return), constant-maturity 10-Year Treasury total returns (coupon income + duration/convexity price moves), and CPI inflation covering **1871–2026**, preserving real crash streaks, rate shocks (such as 1981 and 2022), and inflation waves.
+  * **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since **1871** through **2026** for your chosen horizon, displaying the exact **Worst** and **Best** cohort start dates.
 * **Expected Annual Portfolio Return (%):** *(Stochastic only)* The expected arithmetic nominal annual return of your portfolio.
 * **Expected Annual Portfolio Volatility (%):** *(Stochastic only)* The annual fluctuation (risk) of returns. Higher volatility represents greater **Sequence of Returns Risk (SORR)**—the risk that market drops occur early in retirement, permanently depleting your principal.
 * **Expected Annual Inflation (%):** *(Stochastic only)* The annual inflation rate used to deflate nominal returns into real purchasing power.
-* **Equity Allocation (% S&P 500):** *(Historical modes)* Percentage allocated to S&P 500 equities (default **60%**, with the remaining **40%** allocated to 10-Year U.S. Treasury yields). Empirical annualized return, volatility, and inflation for the chosen mix are passed automatically to the regime classifier and AI Scenario Analyst.
+* **Equity Allocation (% S&P 500):** *(Historical modes)* Percentage allocated to S&P 500 equities (default **60%**, with the remaining **40%** allocated to constant-maturity 10-Year U.S. Treasury total returns). Empirical annualized return, volatility, and inflation for the chosen mix are passed automatically to the regime classifier and AI Scenario Analyst.
 * **Bootstrap Block Size (Months):** *(Historical Bootstrap only)* Length of contiguous historical blocks (`1–60` months, default `12`). Setting `1` samples independent single months.
+* **Annual Portfolio Fee / ER (%):** *(All modes)* Annual expense ratio or advisory fee drag (`0.00%–2.50%`, e.g., `0.05%` index ETF or `1.00%` advisor AUM), compounded monthly across simulations, crisis overlays, and the safe spending solver.
 
 ### Advanced Settings
 * **Number of Paths:** The number of simulated lifetimes in Stochastic and Historical Bootstrap modes (default `10,000`). Historical Rolling Cohorts automatically evaluates every historical start date instead.
