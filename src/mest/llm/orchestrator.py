@@ -1,24 +1,36 @@
 """Orchestrator for local Ollama LLM integration.
 
 This module implements the cognitive architecture reasoning loop, including:
-1. Decomposed query parsing (for queries > 50 tokens).
-2. Chain of Thought (CoT) system prompt injection.
-3. Self-Reflection (SR) verification.
-4. Asynchronous streaming of structured chunks (thoughts, reflections, responses).
+1. Decomposed query parsing (for queries > 50 words).
+2. Structured `/api/chat` multi-turn messaging with CoT & Self-Reflection.
+3. Local Polars `simulate_what_if` tool calling with graceful non-tool fallback.
+4. Chunk-invariant XML & native Ollama `"thinking"` streaming.
 """
 
 from collections.abc import Generator, Iterator
+from dataclasses import replace
 import json
 import os
 import re
 from typing import Any
 
 from loguru import logger
+import polars as pl
 import requests
+
+from mest.core.simulator import SimulationConfig, run_simulation
 
 OLLAMA_BASE_URL = os.getenv("MEST_OLLAMA_URL", "http://localhost:11434")
 
 _LIST_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+(.+)$")
+
+_EMBEDDING_MODEL_MARKERS = (
+    "embed",
+    "bge-",
+    "e5-",
+    "gte-",
+    "all-minilm",
+)
 
 _TAG_TRANSITIONS: dict[str, str] = {
     "<thought>": "thought",
@@ -29,6 +41,156 @@ _TAG_TRANSITIONS: dict[str, str] = {
     "</response>": "response",
 }
 _SAFE_TAIL_LEN = max(len(tag) for tag in _TAG_TRANSITIONS) - 1
+
+_INT_OVERRIDE_FIELDS = {
+    "bridge_duration_months",
+    "simulation_duration_months",
+    "bootstrap_block_size_months",
+}
+_FLOAT_OVERRIDE_FIELDS = {
+    "starting_principal",
+    "bridge_monthly_withdrawal",
+    "post_bridge_monthly_withdrawal",
+    "mean_return_annual",
+    "volatility_annual",
+    "inflation_annual",
+    "equity_weight",
+}
+
+WHAT_IF_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "simulate_what_if",
+        "description": (
+            "Runs a verified local Polars decumulation simulation with modified scenario "
+            "parameters and returns exact metrics and deltas vs. the current baseline."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "starting_principal": {"type": "number", "description": "Starting balance in dollars"},
+                "bridge_duration_months": {"type": "integer", "description": "Bridge length in months"},
+                "bridge_monthly_withdrawal": {
+                    "type": "number",
+                    "description": "Real monthly withdrawal during bridge ($)",
+                },
+                "post_bridge_monthly_withdrawal": {
+                    "type": "number",
+                    "description": "Real monthly withdrawal after bridge ($)",
+                },
+                "simulation_duration_months": {
+                    "type": "integer",
+                    "description": "Total horizon in months (60-360)",
+                },
+                "mean_return_annual": {
+                    "type": "number",
+                    "description": "Expected annual nominal return as decimal (e.g. 0.07)",
+                },
+                "volatility_annual": {
+                    "type": "number",
+                    "description": "Annual volatility as decimal (e.g. 0.12)",
+                },
+                "inflation_annual": {
+                    "type": "number",
+                    "description": "Expected annual inflation as decimal (e.g. 0.03)",
+                },
+                "equity_weight": {
+                    "type": "number",
+                    "description": "S&P 500 allocation weight in [0.0, 1.0]",
+                },
+                "bootstrap_block_size_months": {
+                    "type": "integer",
+                    "description": "Bootstrap block length in months (1-60)",
+                },
+            },
+        },
+    },
+}
+
+
+def filter_chat_models(models: list[str]) -> list[str]:
+    """Filters out embedding-only models when chat-capable models are available.
+
+    Args:
+        models: Raw list of Ollama model names from `/api/tags`.
+
+    Returns:
+        Filtered list of chat-capable models, or the original list if all models
+        match embedding markers.
+    """
+    chat_models = [
+        m
+        for m in models
+        if not any(marker in m.lower() for marker in _EMBEDDING_MODEL_MARKERS)
+    ]
+    return chat_models if chat_models else list(models)
+
+
+def run_what_if_simulation(
+    base_config: SimulationConfig,
+    overrides: dict[str, Any],
+    historical_df: pl.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Executes a whitelisted local Polars What-If simulation against the baseline config.
+
+    Args:
+        base_config: Current active SimulationConfig.
+        overrides: Candidate parameter overrides requested by the LLM or user.
+        historical_df: Historical regimes DataFrame (required for historical modes).
+
+    Returns:
+        Dictionary of baseline metrics, what-if metrics, and exact deltas,
+        or an `{"error": ...}` dictionary if overrides are invalid.
+    """
+    sanitized: dict[str, Any] = {}
+    try:
+        for key, raw_val in overrides.items():
+            if key in _INT_OVERRIDE_FIELDS:
+                sanitized[key] = int(raw_val)
+            elif key in _FLOAT_OVERRIDE_FIELDS:
+                sanitized[key] = float(raw_val)
+        what_if_config = replace(base_config, **sanitized)
+        base_res = run_simulation(base_config, historical_df=historical_df)
+        new_res = run_simulation(what_if_config, historical_df=historical_df)
+    except (ValueError, TypeError) as err:
+        return {"error": f"Invalid what-if parameters: {err}", "overrides": sanitized}
+
+    return {
+        "overrides_applied": sanitized,
+        "baseline_success_probability": round(base_res.success_probability, 6),
+        "what_if_success_probability": round(new_res.success_probability, 6),
+        "delta_success_probability": round(
+            new_res.success_probability - base_res.success_probability, 6
+        ),
+        "baseline_median_ending_balance": round(base_res.median_ending_balance, 2),
+        "what_if_median_ending_balance": round(new_res.median_ending_balance, 2),
+        "delta_median_ending_balance": round(
+            new_res.median_ending_balance - base_res.median_ending_balance, 2
+        ),
+        "baseline_p10_ending_balance": round(base_res.percentile_10th_ending_balance, 2),
+        "what_if_p10_ending_balance": round(new_res.percentile_10th_ending_balance, 2),
+        "delta_p10_ending_balance": round(
+            new_res.percentile_10th_ending_balance - base_res.percentile_10th_ending_balance, 2
+        ),
+        "what_if_average_failure_month": round(new_res.average_failure_month, 2),
+    }
+
+
+def _format_tool_result_markdown(tool_result: dict[str, Any]) -> str:
+    """Formats a verified Polars What-If result dictionary for UI display."""
+    if "error" in tool_result:
+        return f"What-If check rejected: {tool_result['error']}"
+    overrides = tool_result.get("overrides_applied", {})
+    override_str = ", ".join(f"`{k}={v}`" for k, v in overrides.items()) or "none"
+    delta_prob = float(tool_result["delta_success_probability"]) * 100.0
+    delta_med = float(tool_result["delta_median_ending_balance"])
+    new_prob = float(tool_result["what_if_success_probability"]) * 100.0
+    new_med = float(tool_result["what_if_median_ending_balance"])
+    return (
+        f"Verified Polars What-If ({override_str}): "
+        f"Success **{new_prob:.1f}%** ({delta_prob:+.1f} pp) · "
+        f"Median **${new_med:,.0f}** ({delta_med:+,.0f})"
+    )
 
 
 def decompose_query(query: str, model: str = "llama3") -> list[str]:
@@ -135,21 +297,6 @@ def parse_tokens(response_stream: Iterator[str]) -> Generator[dict[str, str], No
     yield from parser.flush()
 
 
-def _format_chat_history(chat_history: list[dict[str, str]] | None) -> str:
-    """Formats recent RAM-only conversation history into a prompt section."""
-    if not chat_history:
-        return ""
-    lines: list[str] = []
-    for msg in chat_history[-10:]:
-        role = msg.get("role", "user").capitalize()
-        content = msg.get("content", "").strip()
-        if content:
-            lines.append(f"{role}: {content}")
-    if not lines:
-        return ""
-    return "Conversation History:\n" + "\n".join(lines) + "\n\n"
-
-
 def _iter_ollama_chunks(
     response: requests.Response,
 ) -> Generator[dict[str, Any], None, None]:
@@ -166,23 +313,34 @@ def _iter_ollama_chunks(
             yield chunk
 
 
-def stream_cot_sr(
+def _extract_stream_deltas(chunk: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
+    """Extracts (thinking, content, tool_calls) from either /api/chat or /api/generate JSON."""
+    msg = chunk.get("message")
+    if isinstance(msg, dict):
+        thinking = str(msg.get("thinking", "") or "")
+        content = str(msg.get("content", "") or "")
+        raw_tools = msg.get("tool_calls")
+        tool_calls = [tc for tc in raw_tools if isinstance(tc, dict)] if isinstance(raw_tools, list) else []
+        return thinking, content, tool_calls
+    thinking = str(chunk.get("thinking", "") or "")
+    content = str(chunk.get("response", "") or "")
+    return thinking, content, []
+
+
+def _build_chat_messages(
     prompt: str,
     stats: dict[str, Any],
-    model: str = "llama3",
-    chat_history: list[dict[str, str]] | None = None,
-) -> Generator[dict[str, str], None, None]:
-    """Sends prompt and stats to Ollama and yields parsed thought/reflection/response tokens.
-
-    Args:
-        prompt: The specific sub-question or user query.
-        stats: Dictionary of simulation result metrics.
-        model: Local Ollama model name.
-        chat_history: Optional prior conversation turns (RAM-only session context).
-
-    Yields:
-        Structured chunks with "type" and "content".
-    """
+    chat_history: list[dict[str, str]] | None,
+    has_tool: bool,
+) -> list[dict[str, Any]]:
+    """Constructs structured Ollama `/api/chat` messages with system instructions and history."""
+    tool_instruction = (
+        "\nIf the user asks a 'what-if' question with changed parameters (e.g., different withdrawal, "
+        "bridge length, return, inflation, or equity allocation), call the `simulate_what_if` tool "
+        "first so your answer cites exact Polars simulation results."
+        if has_tool
+        else ""
+    )
     system_prompt = (
         "You are an expert economic and financial analysis assistant for MEST (Macro-Economic Scenario Tester). "
         "Analyze the user's decumulation strategy based on the simulation statistics.\n\n"
@@ -198,54 +356,175 @@ def stream_cot_sr(
         "<thought>Step-by-step thinking...</thought>\n"
         "<reflection>Review and correction...</reflection>\n"
         "<response>Final plain-English findings...</response>"
+        f"{tool_instruction}"
     )
 
-    history_block = _format_chat_history(chat_history)
-    user_prompt = (
-        f"Simulation Stats:\n{json.dumps(stats, indent=2)}\n\n"
-        f"{history_block}"
-        f"User Question: {prompt}"
-    )
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    if chat_history:
+        for turn in chat_history[-10:]:
+            role = turn.get("role", "user")
+            content = turn.get("content", "").strip()
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
 
-    payload = {
-        "model": model,
-        "prompt": f"{system_prompt}\n\n{user_prompt}",
-        "stream": True,
-    }
+    user_content = f"Simulation Stats:\n{json.dumps(stats, indent=2)}\n\nUser Question: {prompt}"
+    messages.append({"role": "user", "content": user_content})
+    return messages
 
+
+def _consume_chat_response(
+    response: requests.Response,
+    collected_tool_calls: list[dict[str, Any]],
+) -> Generator[dict[str, str], None, None]:
+    """Consumes an open Ollama `/api/chat` streaming response into typed chunks."""
     parser = _XmlStreamParser()
     try:
-        with requests.post(
-            f"{OLLAMA_BASE_URL}/api/generate", json=payload, stream=True, timeout=180
-        ) as response:
-            response.raise_for_status()
+        for chunk in _iter_ollama_chunks(response):
+            native_thinking, resp_token, tool_calls = _extract_stream_deltas(chunk)
+            if tool_calls:
+                collected_tool_calls.extend(tool_calls)
+            if native_thinking:
+                yield {"type": "thought", "content": native_thinking}
+            if resp_token:
+                yield from parser.feed(resp_token)
+    except requests.RequestException as stream_err:
+        logger.error("Ollama stream interrupted mid-response: {}", stream_err)
+        yield from parser.flush()
+        yield {
+            "type": "response",
+            "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_err}]",
+        }
+        return
+
+    yield from parser.flush()
+
+
+def _post_and_stream_chat(
+    messages: list[dict[str, Any]],
+    model: str,
+    tools: list[dict[str, Any]] | None,
+    collected_tool_calls: list[dict[str, Any]],
+) -> Generator[dict[str, str], None, None]:
+    """Posts to Ollama `/api/chat`, streams parsed chunks, and records any tool_calls."""
+    payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+    if tools:
+        payload["tools"] = tools
+
+    with requests.post(
+        f"{OLLAMA_BASE_URL}/api/chat", json=payload, stream=True, timeout=180
+    ) as response:
+        response.raise_for_status()
+        yield from _consume_chat_response(response, collected_tool_calls)
+
+
+def _execute_tool_calls(
+    tool_calls: list[dict[str, Any]],
+    base_config: SimulationConfig,
+    historical_df: pl.DataFrame | None,
+) -> list[tuple[dict[str, Any], str]]:
+    """Runs requested `simulate_what_if` calls locally and returns (result_dict, markdown) pairs."""
+    executed: list[tuple[dict[str, Any], str]] = []
+    for call in tool_calls:
+        fn = call.get("function")
+        if not isinstance(fn, dict) or fn.get("name") != "simulate_what_if":
+            continue
+        raw_args = fn.get("arguments", {})
+        if isinstance(raw_args, str):
             try:
-                for chunk in _iter_ollama_chunks(response):
-                    native_thinking = chunk.get("thinking", "")
-                    if native_thinking:
-                        yield {"type": "thought", "content": str(native_thinking)}
-                    resp_token = chunk.get("response", "")
-                    if resp_token:
-                        yield from parser.feed(str(resp_token))
-            except requests.RequestException as stream_err:
-                logger.error("Ollama stream interrupted mid-response: {}", stream_err)
-                yield from parser.flush()
-                yield {
-                    "type": "response",
-                    "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_err}]",
-                }
-                return
-            yield from parser.flush()
+                raw_args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                raw_args = {}
+        overrides = raw_args if isinstance(raw_args, dict) else {}
+        result = run_what_if_simulation(base_config, overrides, historical_df=historical_df)
+        executed.append((result, _format_tool_result_markdown(result)))
+    return executed
+
+
+def _stream_with_tool_fallback(
+    messages: list[dict[str, Any]],
+    fallback_messages: list[dict[str, Any]],
+    model: str,
+    tools: list[dict[str, Any]] | None,
+    pending_tool_calls: list[dict[str, Any]],
+) -> Generator[dict[str, str], None, None]:
+    """Streams `/api/chat`, automatically retrying without tools on HTTP 400."""
+    try:
+        yield from _post_and_stream_chat(
+            messages, model=model, tools=tools, collected_tool_calls=pending_tool_calls
+        )
+    except requests.HTTPError as http_err:
+        status = http_err.response.status_code if http_err.response is not None else None
+        if tools is not None and status == 400:
+            logger.info(
+                "Model '{}' does not support Ollama tool calling; retrying without tools.", model
+            )
+            yield from _post_and_stream_chat(
+                fallback_messages, model=model, tools=None, collected_tool_calls=[]
+            )
+            return
+        raise
+
+
+def stream_cot_sr(  # noqa: PLR0913
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    *,
+    chat_history: list[dict[str, str]] | None = None,
+    base_config: SimulationConfig | None = None,
+    historical_df: pl.DataFrame | None = None,
+) -> Generator[dict[str, str], None, None]:
+    """Sends structured chat messages to Ollama and yields parsed stream chunks.
+
+    When `base_config` is supplied, exposes the local `simulate_what_if` Polars tool
+    and transparently falls back if the chosen model does not support tool calling.
+
+    Args:
+        prompt: The specific sub-question or user query.
+        stats: Dictionary of simulation result metrics.
+        model: Local Ollama model name.
+        chat_history: Optional prior conversation turns (RAM-only session context).
+        base_config: Optional active SimulationConfig enabling local What-If tool calls.
+        historical_df: Optional historical regimes DataFrame for What-If tool runs.
+
+    Yields:
+        Structured chunks with "type" (thought, reflection, response, tool_result)
+        and "content".
+    """
+    tools = [WHAT_IF_TOOL_SCHEMA] if base_config is not None else None
+    messages = _build_chat_messages(prompt, stats, chat_history, has_tool=tools is not None)
+    fallback_messages = _build_chat_messages(prompt, stats, chat_history, has_tool=False)
+    pending_tool_calls: list[dict[str, Any]] = []
+
+    try:
+        yield from _stream_with_tool_fallback(
+            messages, fallback_messages, model, tools, pending_tool_calls
+        )
+        if pending_tool_calls and base_config is not None:
+            executed = _execute_tool_calls(pending_tool_calls, base_config, historical_df)
+            if executed:
+                messages.append(
+                    {"role": "assistant", "content": "", "tool_calls": pending_tool_calls}
+                )
+                for result_dict, summary_md in executed:
+                    yield {"type": "tool_result", "content": summary_md}
+                    messages.append({"role": "tool", "content": json.dumps(result_dict)})
+                yield from _post_and_stream_chat(
+                    messages, model=model, tools=None, collected_tool_calls=[]
+                )
     except requests.RequestException as err:
         logger.error("Failed to connect to local Ollama instance: {}", err)
         yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {err}"}
 
 
-def generate_analysis_stream(
+def generate_analysis_stream(  # noqa: PLR0913
     prompt: str,
     stats: dict[str, Any],
     model: str = "llama3",
+    *,
     chat_history: list[dict[str, str]] | None = None,
+    base_config: SimulationConfig | None = None,
+    historical_df: pl.DataFrame | None = None,
 ) -> Generator[dict[str, str], None, None]:
     """Main orchestrator entry point. Streams analysis for both short and long queries.
 
@@ -254,16 +533,32 @@ def generate_analysis_stream(
         stats: Dictionary of simulation result metrics.
         model: Local Ollama model name.
         chat_history: Optional prior conversation turns (RAM-only session context).
+        base_config: Optional active SimulationConfig enabling local What-If tool calls.
+        historical_df: Optional historical regimes DataFrame for What-If tool runs.
 
     Yields:
-        Structured chunks containing type (sub_question, thought, reflection, response)
-        and content.
+        Structured chunks containing type (sub_question, tool_result, thought,
+        reflection, response) and content.
     """
     tokens = prompt.split()
     if len(tokens) > 50:
         sub_questions = decompose_query(prompt, model=model)
         for sq in sub_questions:
             yield {"type": "sub_question", "content": sq}
-            yield from stream_cot_sr(sq, stats, model=model, chat_history=chat_history)
+            yield from stream_cot_sr(
+                sq,
+                stats,
+                model=model,
+                chat_history=chat_history,
+                base_config=base_config,
+                historical_df=historical_df,
+            )
     else:
-        yield from stream_cot_sr(prompt, stats, model=model, chat_history=chat_history)
+        yield from stream_cot_sr(
+            prompt,
+            stats,
+            model=model,
+            chat_history=chat_history,
+            base_config=base_config,
+            historical_df=historical_df,
+        )
