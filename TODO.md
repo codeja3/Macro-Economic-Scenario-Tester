@@ -68,7 +68,7 @@ This document lists the step-by-step implementation tasks mapped to the developm
 
 ## Phase 9: Bond Total-Return Math, Expense-Ratio Fee Drag & Refreshed 2024–2026 Data (SDD/TDD)
 - [x] **Task 9.1**: Lock Phase 9 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, and `MEMORY.md` on branch `phase-9-bond-tr-fees-data`.
-- [ ] **Task 9.2**: Implement exact constant-maturity 10-Year Treasury total-return math (`compute_treasury_10yr_total_returns`) and `annual_fee_rate` fee drag across `simulator.py`, `solver.py`, `crises.py`, and `orchestrator.py` with TDD tests.
+- [x] **Task 9.2**: Implement exact constant-maturity 10-Year Treasury total-return math (`compute_treasury_10yr_total_returns`) and `annual_fee_rate` fee drag across `simulator.py`, `solver.py`, `crises.py`, and `orchestrator.py` with TDD tests.
 - [ ] **Task 9.3**: Upgrade `scripts/download_historical_data.py` to discover latest HTTPS `ie_data.xls` from `https://shillerdata.com/` with unit tests and refresh `data/historical_regimes.csv` through 2026.
 - [ ] **Task 9.4**: Wire `Annual Portfolio Fee / ER (%)` slider in `sidebar.py`, `.json` plan state & dynamic CSV date range in `state.py`/`sidebar.py`, and math explainer in `app.py` with TDD tests.
 - [ ] **Task 9.5**: Sync `README.md`, `MANUAL.md`, and `TODO.md` and run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`).

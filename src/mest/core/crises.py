@@ -13,6 +13,7 @@ import polars as pl
 from mest.core.cashflows import build_cashflow_vectors
 from mest.core.simulator import (
     SimulationConfig,
+    _apply_monthly_fee_drag,
     _compute_historical_real_returns_and_cpi,
     _validate_historical_df,
 )
@@ -171,6 +172,7 @@ def run_crisis_overlays(
     real_hist, cpi_hist = _compute_historical_real_returns_and_cpi(
         historical_df, config.equity_weight
     )
+    _apply_monthly_fee_drag(real_hist, config.annual_fee_rate)
 
     results: list[CrisisOverlayResult] = []
     for cid in crisis_ids:

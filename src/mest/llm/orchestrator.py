@@ -59,6 +59,7 @@ _FLOAT_OVERRIDE_FIELDS = {
     "equity_weight",
     "guardrail_drawdown_threshold",
     "guardrail_withdrawal_cut",
+    "annual_fee_rate",
 }
 
 WHAT_IF_TOOL_SCHEMA: dict[str, Any] = {
@@ -100,6 +101,10 @@ WHAT_IF_TOOL_SCHEMA: dict[str, Any] = {
                 "bootstrap_block_size_months": {
                     "type": "integer",
                     "description": "Bootstrap block length in months (1-60)",
+                },
+                "annual_fee_rate": {
+                    "type": "number",
+                    "description": "Annual portfolio fee / expense ratio as decimal (e.g. 0.005 for 0.5%)",
                 },
             },
         },
