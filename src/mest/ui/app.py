@@ -1,9 +1,9 @@
 """NiceGUI + Plotly frontend entrypoint for MEST (Macro-Economic Scenario Tester).
 
-Serves a privacy-first, local-only, airy light-theme reactive decumulation
-workbench with zero external font/CDN imports, pure-Python Plotly figures,
-named historical crisis overlays, opt-in local JSON plan export/import, and
-native async Ollama streaming via `httpx`.
+Serves a privacy-first, local-only, airy light-theme multi-tab decumulation
+workstation with zero external font/CDN imports, pure-Python Plotly figures,
+named historical crisis overlays, Sensitivity Tornado & Year-by-Year Ledger,
+opt-in local JSON plan export/import, and native async Ollama streaming via `httpx`.
 """
 
 from collections.abc import Callable
@@ -20,6 +20,7 @@ from mest.core.simulator import SimulationConfig, SimulationResults
 from mest.llm.orchestrator import afetch_ollama_models
 from mest.ui.charts import build_percentile_fan_figure, build_sample_paths_figure
 from mest.ui.components.analyst import build_analyst_and_chat
+from mest.ui.components.diagnostics import render_diagnostics_section
 from mest.ui.components.metrics import render_metrics_section
 from mest.ui.components.planning import render_planning_section
 from mest.ui.components.sidebar import build_sidebar
@@ -44,6 +45,28 @@ body, .q-page, .nicegui-content {
 }
 .q-card {
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.03);
+}
+.q-tab-panels {
+    background: transparent !important;
+}
+.q-tab-panel {
+    padding: 0 !important;
+}
+.mest-nav-tabs .q-tab {
+    border-radius: 11px;
+    min-height: 44px;
+    color: #334155;
+    font-weight: 600;
+    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.mest-nav-tabs .q-tab:hover:not(.q-tab--active) {
+    background: rgba(255, 255, 255, 0.75);
+    color: #0f172a;
+}
+.mest-nav-tabs .q-tab--active {
+    background: #1d4ed8 !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 8px rgba(29, 78, 216, 0.28);
 }
 """
 
@@ -282,23 +305,44 @@ async def build_dashboard_page() -> None:
         state.selected_model = models[0]
 
     ctx = _PageContext(state=state, hist_df=hist_df)
+    ctx.recompute()
 
     @ui.refreshable
-    def render_main_content() -> None:
-        config, results, _ = ctx.recompute()
+    def render_kpi_strip() -> None:
+        config, results, _ = ctx.active()
         if ctx.mode_chip is not None:
             ctx.mode_chip.set_text(
                 MODE_LABELS.get(config.simulation_mode, config.simulation_mode)
             )
         render_metrics_section(config, results)
-        _render_trajectory_section(state, config, results, hist_df)
-        render_planning_section(state, results, _on_params_change)
-        render_workbench_section(state, config, results, hist_df)
-        ctx.notify_analyst()
+
+    @ui.refreshable
+    def render_overview_panel() -> None:
+        config, results, _ = ctx.active()
+        with ui.column().classes("w-full gap-6 mb-16"):
+            _render_trajectory_section(state, config, results, hist_df)
+            render_workbench_section(state, config, results, hist_df)
+
+    @ui.refreshable
+    def render_planning_panel() -> None:
+        _, results, _ = ctx.active()
+        with ui.column().classes("w-full gap-6 mb-16"):
+            render_planning_section(state, results, _on_params_change)
+
+    @ui.refreshable
+    def render_diagnostics_panel() -> None:
+        config, results, _ = ctx.active()
+        render_diagnostics_section(state, config, results, hist_df)
 
     def _on_params_change() -> None:
         state.solver_result = None
-        render_main_content.refresh()
+        state.sensitivity_scan = None
+        ctx.recompute()
+        render_kpi_strip.refresh()
+        render_overview_panel.refresh()
+        render_planning_panel.refresh()
+        render_diagnostics_panel.refresh()
+        ctx.notify_analyst()
 
     drawer, refresh_sidebar = build_sidebar(
         state,
@@ -309,16 +353,38 @@ async def build_dashboard_page() -> None:
 
     def _on_plan_imported() -> None:
         refresh_sidebar()
-        render_main_content.refresh()
+        _on_params_change()
 
     ctx.mode_chip = _build_header(drawer, state, _on_plan_imported)
 
-    with ui.column().classes("w-full max-w-6xl mx-auto px-6 py-7 gap-7"):
-        render_main_content()
-        refresh_banner, mount_footer = build_analyst_and_chat(
-            state, hist_df, ctx.active
-        )
-        ctx.refresh_analyst = refresh_banner
+    with ui.column().classes("w-full max-w-6xl mx-auto px-6 py-6 gap-6"):
+        render_kpi_strip()
+
+        with ui.tabs().props(
+            "align=justify inline-label indicator-color=transparent no-caps"
+        ).classes(
+            "w-full mest-nav-tabs bg-slate-200/80 border border-slate-300/80 rounded-2xl p-1.5"
+        ) as nav_tabs:
+            tab_overview = ui.tab("overview", label="Overview & Trajectory", icon="show_chart").classes("px-4")
+            tab_planning = ui.tab("planning", label="Cash Flows & Guardrails", icon="event_repeat").classes("px-4")
+            tab_stress = ui.tab("stress", label="Stress Lab & Ledger", icon="analytics").classes("px-4")
+            tab_ai = ui.tab("ai", label="AI Analyst", icon="auto_awesome").classes("px-4")
+
+        with ui.tab_panels(nav_tabs, value=tab_overview, keep_alive=True).classes("w-full"):
+            with ui.tab_panel(tab_overview):
+                render_overview_panel()
+            with ui.tab_panel(tab_planning):
+                render_planning_panel()
+            with ui.tab_panel(tab_stress):
+                render_diagnostics_panel()
+            with ui.tab_panel(tab_ai):
+                refresh_banner, mount_footer = build_analyst_and_chat(
+                    state,
+                    hist_df,
+                    ctx.active,
+                    on_chat_submit=lambda: nav_tabs.set_value(tab_ai),
+                )
+                ctx.refresh_analyst = refresh_banner
 
     mount_footer()
 

@@ -1,5 +1,6 @@
 """Headless NiceGUI User tests for the MEST NiceGUI + Plotly frontend."""
 
+import asyncio
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ def test_nicegui_modules_privacy_no_external_urls_pandas_or_streamlit() -> None:
         ui_dir / "components" / "sidebar.py",
         ui_dir / "components" / "metrics.py",
         ui_dir / "components" / "planning.py",
+        ui_dir / "components" / "diagnostics.py",
         ui_dir / "components" / "workbench.py",
         ui_dir / "components" / "analyst.py",
     ]
@@ -106,10 +108,19 @@ async def test_nicegui_workbench_solver_and_scenario_comparison() -> None:
 
             # Pin current scenario
             user.find("Pin Current Scenario").click()
-            await user.should_see(ui.table)
-            tables = list(user.find(ui.table).elements)
-            assert len(tables) == 1
-            assert [r["Scenario"] for r in tables[0].rows] == ["Active (Current)", "Plan 1"]
+            comp_table = None
+            for _ in range(10):
+                matches = [
+                    t
+                    for t in user.find(ui.table).elements
+                    if t._props.get("row-key") == "Scenario"
+                ]
+                if matches:
+                    comp_table = matches[0]
+                    break
+                await asyncio.sleep(0.05)
+            assert comp_table is not None
+            assert [r["Scenario"] for r in comp_table.rows] == ["Active (Current)", "Plan 1"]
 
             # Clear pinned scenarios
             user.find("Clear Pinned").click()
@@ -176,9 +187,12 @@ async def test_nicegui_async_analyst_baseline_chat_memory_and_what_if_cards() ->
             await user.open("/")
             await user.should_see("AI Scenario Analyst")
 
-            # Run baseline analysis
+            # Run baseline analysis and verify discreet Reasoning modal displays CoT + SR
             user.find("Run AI Scenario Analysis").click()
             await user.should_see("Baseline shows moderate bridge risk.")
+            user.find("Reasoning").click()
+            await user.should_see("Analyzing baseline.")
+            await user.should_see("Baseline math verified.")
 
             # Send follow-up What-If question from pinned chat bar
             chat_input = next(
@@ -269,3 +283,41 @@ async def test_nicegui_phase8_cashflows_guardrails_crises_and_plan_actions() -> 
             # Toggle 1966 Stagflation historical crisis overlay onto the Plotly fan chart
             user.find("1966 Stagflation").click()
             await user.should_see("1966-01-01")
+
+
+async def test_nicegui_phase10_multitab_stress_lab_tornado_and_ledger() -> None:
+    """Verifies 4-tab navigation, Sensitivity Tornado execution, and Annual Cash-Flow Ledger."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("Overview & Trajectory")
+            await user.should_see("Cash Flows & Guardrails")
+            await user.should_see("Stress Lab & Ledger")
+            await user.should_see("AI Analyst")
+
+            # Navigate to Stress Lab & Ledger tab
+            user.find("Stress Lab & Ledger").click()
+            await user.should_see("Sensitivity Tornado")
+            await user.should_see("Year-by-Year Cash-Flow Ledger")
+            await user.should_see("Export CSV")
+
+            # Run Sensitivity Tornado scan off the event loop
+            user.find("Run Sensitivity Scan").click()
+            await user.should_see("Top Risk Driver:", retries=25)
+
+            # Verify fine type-in boxes beside sliders accept exact values (e.g. $1,142,750 & 0.03%)
+            principal_num = next(
+                el
+                for el in user.find(ui.number).elements
+                if el._props.get("aria-label") == "Starting Principal ($)"
+            )
+            principal_num.set_value(1_142_750)
+            await user.should_see("$1,142,750")
+
+            fee_num = next(
+                el
+                for el in user.find(ui.number).elements
+                if el._props.get("aria-label") == "Annual Portfolio Fee / ER (%)"
+            )
+            fee_num.set_value(0.03)
+            await user.should_see("0.03%")

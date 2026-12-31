@@ -27,6 +27,7 @@ src/mest/
 │   ├── cashflows.py         # Structured CashFlowEvent model & vectorized monthly cash-flow builders
 │   ├── crises.py            # Named historical crisis catalog & single-cohort replay overlays
 │   ├── data_loader.py       # Historical CPI, S&P 500, 10-Yr Treasury ingestion & validation
+│   ├── diagnostics.py       # Sensitivity Tornado scanner & Year-by-Year Cash-Flow Ledger + CSV export
 │   ├── simulator.py         # Vectorized Monte Carlo, block bootstrap, rolling cohorts, guardrails & percentiles
 │   └── solver.py            # Binary-search safe monthly spending solver
 │
@@ -45,8 +46,9 @@ src/mest/
         ├── sidebar.py       # Left drawer sliders, 3-mode selector, filtered Ollama model dropdown
         ├── metrics.py       # 5 KPI cards + rolling-cohort worst/best banner
         ├── planning.py      # Multi-stream Cash-Flow Timeline + Dynamic Spending Guardrails cards
+        ├── diagnostics.py   # Sensitivity Tornado chart + Year-by-Year Cash-Flow Ledger & CSV download
         ├── workbench.py     # Safe Monthly Spending Solver + Side-by-Side Scenario Comparison
-        └── analyst.py       # Baseline narrative + live async streaming CoT/SR/What-If chat frame
+        └── analyst.py       # Baseline narrative + live async streaming CoT/SR/Tool-calling chat frame
 
 tests/                       # Pytest suite
 ├── conftest.py
@@ -188,6 +190,10 @@ class SolverResult:
 - **Named Historical Crisis Overlays (`src/mest/core/crises.py`)**: Curated catalog of iconic U.S. historical market regimes (`1929_depression`, `1966_stagflation`, `1973_oil_shock`, `2000_dotcom`, `2008_gfc`). `run_crisis_overlays(config, historical_df, crisis_ids)` replays the exact user plan (withdrawals, cash flows, guardrails, equity weight, CPI deflation) starting on each crisis date up to `min(simulation_duration_months, available_months)` and returns `list[CrisisOverlayResult]` for direct overlay on the Plotly Percentile Fan Chart.
 - **Opt-In Local Plan JSON (`AppState.to_plan_dict` / `from_plan_dict`)**: Schema-versioned (`schema_version = 1`) pure-Python JSON serialization allowing users to export/import plans locally via browser download/upload while keeping live session state strictly in RAM.
 
+### 2.5. Diagnostics & Cash-Flow Ledger (`src/mest/core/diagnostics.py`)
+- **Sensitivity Tornado (`run_sensitivity_scan`)**: Runs common-random-number (shared-seed) ±1-step perturbations across Base Monthly Spending, Starting Principal, Annual Fee / ER, Planning Horizon, plus mode-specific levers (Return / Inflation / Volatility in stochastic mode; Equity Allocation / Block Size in historical modes). Returns `SensitivityScanResult` with `SensitivityBar` entries sorted descending by `impact_spread_pp` (percentage-point swing in survival probability).
+- **Year-by-Year Cash-Flow Ledger (`build_annual_ledger`, `ledger_to_csv`)**: Aggregates `SimulationResults.monthly_percentiles` and `SimulationConfig` into `list[AnnualLedgerRow]` (Year 1..$Y$ with Beginning P50, Ending P50/P10/P90, Planned Base Spending, Scheduled Incomes, Scheduled Expenses, Net Planned Withdrawal, and Implied P50 Growth) with one-click RFC-4180 CSV export.
+
 ---
 
 ## 3. Orchestration & LLM Integration (Ollama)
@@ -223,7 +229,7 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 4. **Chunk-Invariant Streaming XML Parser, `/api/chat`, & Local What-If Tool Calling**:
    - `parse_tokens` must loop over the buffer selecting the **earliest-occurring** tag (`<thought>`, `</thought>`, `<reflection>`, `</reflection>`, `<response>`, `</response>`) and drain all remaining tags at EOF so output is invariant to arbitrary chunk boundaries and raw tags never leak.
    - `stream_cot_sr` uses Ollama's structured `/api/chat` endpoint (`messages=[system, *chat_history, user]`), wraps `requests.post(..., stream=True)` in a `with` context manager, handles mid-stream `requests.RequestException` gracefully, logs malformed JSON lines via `loguru`, and streams Ollama's native `"thinking"` JSON field (`chunk["message"]["thinking"]` or `chunk["thinking"]`) directly into `"thought"` chunks alongside XML-parsed `"content"`/`"response"` tokens.
-   - **What-If Tool Calling (`simulate_what_if`)**: When `base_config` is provided to `generate_analysis_stream(..., base_config=..., historical_df=...)`, Ollama is offered the `simulate_what_if` tool schema allowing it to override whitelisted scenario parameters and execute `run_simulation()` locally in Polars. Tool results are yielded as `{"type": "tool_result", "content": ...}` chunks and appended as a `role: "tool"` message for the grounded final response. If a local model does not support tools (HTTP 400), the orchestrator transparently retries `/api/chat` without `tools`.
+   - **Local Polars Tool Calling (`simulate_what_if`, `solve_safe_monthly_withdrawal`, `run_sensitivity_scan`)**: When `base_config` is provided to `generate_analysis_stream` or `astream_analysis`, Ollama is offered three deterministic local Polars tools: (1) `simulate_what_if` (parameter override deltas), (2) `solve_safe_monthly_withdrawal` (exact binary-search safe spending for a target success probability), and (3) `run_sensitivity_scan` (ranked Tornado risk levers). Tool results are yielded as `{"type": "tool_result", "content": ...}` chunks and appended as `role: "tool"` messages for grounded final responses. If a local model does not support tools (HTTP 400), the orchestrator transparently retries `/api/chat` without `tools`.
    - **Async Streaming (`httpx.AsyncClient`)**: `astream_analysis`, `astream_cot_sr`, `adecompose_query`, and `afetch_ollama_models` provide native non-blocking `asyncio` streaming for NiceGUI without freezing the event loop, while preserving the synchronous `generate_analysis_stream` API for CLI/tests.
    - **Chat Model Filtering**: `filter_chat_models(models: list[str]) -> list[str]` removes embedding-only models (`embed`, `bge-`) from the UI model dropdown when chat-capable models are available.
 
@@ -232,7 +238,7 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 ## 4. UI Layer Specification (NiceGUI + Plotly)
 
 - **Framework & Launch**: Built with **NiceGUI** (`uv run mest`, binding locally to `127.0.0.1:8501`) with a clean SRP layout (`app.py`, `state.py`, `charts.py`, and `components/`). Replaces Streamlit and Altair cleanly.
-- **Controls (`components/sidebar.py`)**: Left drawer with sliders/selects for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), annual portfolio fee / expense ratio (`0.00%–2.50%`), number of paths, seed, and cached chat-filtered Ollama model selector.
+- **Controls (`components/sidebar.py`, `planning.py`, `workbench.py`)**: Left drawer and planning/solver cards pair every slider with a bidirectionally synced fine-precision `ui.number` type-in box (`labeled_slider`) for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), annual portfolio fee / expense ratio (`0.00%–2.50%`), guardrails, solver target, number of paths, seed, and cached chat-filtered Ollama model selector.
 - **Charts (`charts.py` — Plotly)**:
   - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted) and clickable **Named Historical Crisis Overlays** (`1929 Depression`, `1966 Stagflation`, `1973 Oil Shock`, `2000 Dot-Com`, `2008 Financial Crisis`).
   - Worst/best historical cohort callout banner in `historical_rolling` mode.
@@ -247,16 +253,16 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
   - Strictly zero external network calls (no remote Google Fonts or CDN imports; NiceGUI serves Vue/Quasar/Plotly bundles locally).
   - Pure Polars data transformations (no Pandas in UI).
   - Full active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`, `bootstrap_block_size_months`, rolling extremes) passed in `stats_payload`.
-- **UI State & Async Chat (`components/analyst.py`)**:
-  - Render **KPI Cards**, **Plotly Trajectory**, **Decision Workbench**, **AI Scenario Analyst**, and **Chat Frame** vertically on the main view, with the chat input pinned in a `ui.footer()`.
+- **UI Layout & Multi-Tab Workspace (`app.py`, `components/diagnostics.py`, `components/analyst.py`)**:
+  - Keep the **5 KPI Cards** pinned above a clean 4-tab workspace (`Overview & Trajectory`, `Cash Flows & Guardrails`, `Stress Lab & Ledger`, `AI Analyst`) with `keep_alive=True`, plus a persistent frosted-glass `ui.footer()` chat bar that automatically switches to **AI Analyst** when a user sends a question from any tab.
   - Keep per-client conversation memory, pinned scenarios, solver output, and persisted baseline analysis strictly in RAM (discarded on tab close/reload) AND forward baseline + prior turns + `base_config` into `astream_analysis`.
-  - Render `tool_result` (verified Polars What-If cards), live native `"thinking"` status, CoT/SR accordions, and decomposed `sub_question` blocks cleanly.
+  - Render `tool_result` (verified Polars What-If, Safe-Spend Solver, and Sensitivity Scan cards), live native `"thinking"` status, a discreet **Reasoning** pop-up modal uniting Chain of Thought and Self-Reflection, and decomposed `sub_question` blocks cleanly.
 
 ---
 
 ## 5. Development Phases
 
-The project is built in nine discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
+The project is built in ten discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
 
 ### Phase 1: Data Engine & Simulation Core (TDD)
 - **Goal**: Implement historical data parsing and the Monte Carlo simulation core.
@@ -327,6 +333,13 @@ The project is built in nine discrete, incremental phases adhering strictly to S
   - Exact constant-maturity 10-Year Treasury total-return calculation (`compute_treasury_10yr_total_returns`) capturing coupon income plus semiannual duration/convexity price moves across historical modes, empirical regime stats, and named crisis overlays.
   - Configurable `annual_fee_rate` (`0.00%–5.00%` engine, `0.00%–2.50%` UI slider) compounded monthly as `(1 - f)^(1/12)` across all simulation modes, solver, crises, What-If tool, and `.json` plan serialization.
   - HTTPS discovery via `https://shillerdata.com/` in `scripts/download_historical_data.py` and refreshed `data/historical_regimes.csv` covering `1871-02-01` through `2026-09-01`.
+
+### Phase 10: Diagnostics Suite, Multi-Tab Workspace & Upgraded AI Analyst Tools (SDD/TDD)
+- **Goal**: Upgrade MEST into an auditable multi-view analytical workstation with Sensitivity Tornado diagnostics, a Year-by-Year Cash-Flow Ledger with CSV export, and solver + sensitivity Polars tools for the local Ollama AI Analyst.
+- **Deliverables**:
+  - `src/mest/core/diagnostics.py` (`run_sensitivity_scan`, `build_annual_ledger`, `ledger_to_csv`) with TDD tests in `tests/test_diagnostics.py`.
+  - `solve_safe_monthly_withdrawal` and `run_sensitivity_scan` deterministic Polars tool schemas & executors in `src/mest/llm/orchestrator.py` with sync & async TDD tests.
+  - `build_sensitivity_tornado_figure` in `src/mest/ui/charts.py`, `src/mest/ui/components/diagnostics.py` (Stress Lab & Ledger tab), and 4-tab NiceGUI workspace navigation in `src/mest/ui/app.py` with headless NiceGUI `User` tests.
 
 ---
 

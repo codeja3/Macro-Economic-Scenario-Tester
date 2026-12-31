@@ -10,6 +10,7 @@ from typing import Any
 import plotly.graph_objects as go
 
 from mest.core.crises import CrisisOverlayResult
+from mest.core.diagnostics import SensitivityScanResult
 from mest.core.simulator import SimulationResults
 
 _COMMON_LAYOUT: dict[str, Any] = {
@@ -220,4 +221,98 @@ def build_sample_paths_figure(results: SimulationResults) -> go.Figure:
         )
 
     fig.update_layout(**_COMMON_LAYOUT, hovermode="closest")
+    return fig
+
+
+def build_sensitivity_tornado_figure(scan: SensitivityScanResult) -> go.Figure:
+    """Builds an airy light-theme horizontal diverging Tornado bar chart.
+
+    Ranks levers with the largest survival-probability swing at the top.
+
+    Args:
+        scan: Completed SensitivityScanResult from `run_sensitivity_scan`.
+
+    Returns:
+        Interactive Plotly Figure.
+    """
+    # Reverse so the highest-impact lever appears at the top of the horizontal bar chart
+    ordered = list(reversed(scan.bars))
+    levers = [b.lever for b in ordered]
+    fav_vals = [b.delta_low_pp for b in ordered]
+    adv_vals = [b.delta_high_pp for b in ordered]
+    fav_hover = [
+        f"{b.lever}<br>Scenario ({b.low_label}): {b.delta_low_pp:+.1f} pp "
+        f"→ {b.low_success * 100:.1f}% survival<extra></extra>"
+        for b in ordered
+    ]
+    adv_hover = [
+        f"{b.lever}<br>Scenario ({b.high_label}): {b.delta_high_pp:+.1f} pp "
+        f"→ {b.high_success * 100:.1f}% survival<extra></extra>"
+        for b in ordered
+    ]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            y=levers,
+            x=fav_vals,
+            orientation="h",
+            name="Favorable Shift",
+            marker={"color": "#10b981", "line": {"width": 0}},
+            hovertemplate=fav_hover,
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            y=levers,
+            x=adv_vals,
+            orientation="h",
+            name="Adverse Shift",
+            marker={"color": "#ef4444", "line": {"width": 0}},
+            hovertemplate=adv_hover,
+        )
+    )
+
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#ffffff",
+        barmode="overlay",
+        font={
+            "color": "#334155",
+            "size": 12,
+            "family": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+        },
+        margin={"l": 210, "r": 28, "t": 34, "b": 46},
+        height=max(300, 52 * len(ordered) + 80),
+        xaxis={
+            "title": {
+                "text": "Change in Success Probability (percentage points)",
+                "font": {"color": "#64748b", "size": 12},
+            },
+            "gridcolor": "#f1f5f9",
+            "zeroline": True,
+            "zerolinecolor": "#94a3b8",
+            "zerolinewidth": 1.5,
+            "ticksuffix": " pp",
+            "tickfont": {"color": "#64748b"},
+        },
+        yaxis={
+            "showgrid": False,
+            "tickfont": {"color": "#1e293b", "size": 12},
+        },
+        hoverlabel={
+            "bgcolor": "#ffffff",
+            "bordercolor": "#cbd5e1",
+            "font": {"color": "#0f172a", "size": 12},
+        },
+        legend={
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.02,
+            "xanchor": "right",
+            "x": 1.0,
+            "bgcolor": "rgba(0,0,0,0)",
+            "font": {"color": "#475569", "size": 12},
+        },
+    )
     return fig

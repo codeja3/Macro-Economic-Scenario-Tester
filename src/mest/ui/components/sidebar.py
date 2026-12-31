@@ -10,7 +10,7 @@ from mest.core.simulator import compute_historical_regime_stats
 from mest.ui.state import MODE_LABELS, AppState
 
 
-def _labeled_slider(  # noqa: PLR0913
+def labeled_slider(  # noqa: PLR0913
     label: str,
     *,
     min_val: float,
@@ -20,8 +20,13 @@ def _labeled_slider(  # noqa: PLR0913
     fmt: Callable[[float], str],
     tooltip_text: str,
     on_change: Callable[[float], Any],
+    input_step: float | None = None,
+    precision: int = 0,
 ) -> tuple[ui.slider, ui.label]:
-    """Renders a clean labeled slider with a crisp pill readout and hover tooltip."""
+    """Renders a labeled slider paired with a synced direct type-in box for exact inputs."""
+    syncing = {"active": False}
+    fine_step = input_step if input_step is not None else step
+
     with ui.column().classes("w-full gap-1 mb-3"):
         with ui.row().classes("w-full justify-between items-center no-wrap"):
             lbl = ui.label(label).classes(
@@ -33,17 +38,60 @@ def _labeled_slider(  # noqa: PLR0913
                 "px-2 py-0.5 rounded-md mest-num whitespace-nowrap"
             )
 
-        def _handle(e: Any) -> None:
-            new_val = float(e.value)
-            val_badge.set_text(fmt(new_val))
-            on_change(new_val)
+        with ui.row().classes("w-full items-center gap-2 no-wrap"):
 
-        slider = (
-            ui.slider(min=min_val, max=max_val, step=step, value=value, on_change=_handle)
-            .props("dense color=blue-7")
-            .classes("w-full")
-        )
+            def _apply(new_val: float, *, from_slider: bool) -> None:
+                clamped = max(min_val, min(max_val, new_val))
+                syncing["active"] = True
+                try:
+                    val_badge.set_text(fmt(clamped))
+                    if from_slider:
+                        num_input.set_value(
+                            round(clamped) if precision == 0 else round(clamped, precision)
+                        )
+                    else:
+                        slider.set_value(clamped)
+                finally:
+                    syncing["active"] = False
+                on_change(clamped)
+
+            def _on_slider(e: Any) -> None:
+                if syncing["active"] or e.value is None:
+                    return
+                _apply(float(e.value), from_slider=True)
+
+            def _on_number(e: Any) -> None:
+                if syncing["active"] or e.value is None:
+                    return
+                try:
+                    parsed = float(e.value)
+                except (TypeError, ValueError):
+                    return
+                _apply(parsed, from_slider=False)
+
+            slider = (
+                ui.slider(
+                    min=min_val, max=max_val, step=step, value=value, on_change=_on_slider
+                )
+                .props("dense color=blue-7")
+                .classes("flex-grow")
+            )
+            num_input = (
+                ui.number(
+                    value=round(value) if precision == 0 else round(value, precision),
+                    min=min_val,
+                    max=max_val,
+                    step=fine_step,
+                    precision=precision,
+                    on_change=_on_number,
+                )
+                .props(f'dense outlined bg-color=white aria-label="{label}"')
+                .classes("w-24 mest-num text-xs")
+            )
     return slider, val_badge
+
+
+_labeled_slider = labeled_slider
 
 
 def _make_updater(
@@ -127,7 +175,7 @@ def build_sidebar(
     """Builds the airy light left parameter drawer bound to per-client AppState."""
     with ui.left_drawer(value=True, bordered=True).classes(
         "bg-white text-slate-800 px-5 py-6 gap-4 border-r border-slate-200/80"
-    ).props("width=336") as drawer:
+    ).props("width=356") as drawer:
 
         @ui.refreshable
         def _drawer_body() -> None:
@@ -159,6 +207,7 @@ def _render_drawer_body(
                 min_val=100_000,
                 max_val=5_000_000,
                 step=50_000,
+                input_step=1_000,
                 value=state.starting_principal,
                 fmt=lambda v: f"${v:,.0f}",
                 tooltip_text="Initial portfolio value in today's real purchasing-power dollars.",
@@ -170,6 +219,7 @@ def _render_drawer_body(
                 min_val=60,
                 max_val=360,
                 step=12,
+                input_step=1,
                 value=state.simulation_duration_months,
                 fmt=lambda v: f"{int(v)} mo ({int(v) // 12} yr)",
                 tooltip_text="Total length of the retirement stress test (60 to 360 months).",
@@ -181,6 +231,7 @@ def _render_drawer_body(
                 min_val=0,
                 max_val=25_000,
                 step=250,
+                input_step=50,
                 value=state.monthly_withdrawal,
                 fmt=lambda v: f"${v:,.0f}/mo",
                 tooltip_text=(
@@ -208,6 +259,8 @@ def _render_drawer_body(
                         min_val=-5.0,
                         max_val=15.0,
                         step=0.25,
+                        input_step=0.05,
+                        precision=2,
                         value=state.mean_return_pct,
                         fmt=lambda v: f"{v:.2f}%",
                         tooltip_text="Expected arithmetic nominal annual portfolio return.",
@@ -220,6 +273,8 @@ def _render_drawer_body(
                         min_val=0.0,
                         max_val=30.0,
                         step=0.5,
+                        input_step=0.1,
+                        precision=1,
                         value=state.volatility_pct,
                         fmt=lambda v: f"{v:.1f}%",
                         tooltip_text="Annual return standard deviation (drives Sequence of Returns Risk).",
@@ -232,6 +287,8 @@ def _render_drawer_body(
                         min_val=0.0,
                         max_val=15.0,
                         step=0.25,
+                        input_step=0.05,
+                        precision=2,
                         value=state.inflation_pct,
                         fmt=lambda v: f"{v:.2f}%",
                         tooltip_text="Annual inflation rate used to deflate nominal returns to real dollars.",
@@ -245,6 +302,7 @@ def _render_drawer_body(
                         min_val=0,
                         max_val=100,
                         step=5,
+                        input_step=1,
                         value=state.equity_weight_pct,
                         fmt=lambda v: f"{int(v)}% Eq / {100 - int(v)}% Bond",
                         tooltip_text=(
@@ -304,6 +362,8 @@ def _render_drawer_body(
                 min_val=0.0,
                 max_val=2.5,
                 step=0.05,
+                input_step=0.01,
+                precision=2,
                 value=state.annual_fee_pct,
                 fmt=lambda v: f"{v:.2f}%",
                 tooltip_text=(

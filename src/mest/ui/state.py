@@ -16,6 +16,7 @@ import polars as pl
 from mest.core.cashflows import CashFlowEvent, cashflow_from_dict, cashflow_to_dict
 from mest.core.crises import CRISIS_BY_ID
 from mest.core.data_loader import load_historical_data
+from mest.core.diagnostics import SensitivityScanResult
 from mest.core.simulator import (
     SimulationConfig,
     SimulationMode,
@@ -100,6 +101,7 @@ class AppState:
     target_success_pct: int = 90
     pin_label: str = "Plan 1"
     solver_result: dict[str, Any] | None = None
+    sensitivity_scan: SensitivityScanResult | None = None
     saved_scenarios: list[dict[str, Any]] = field(default_factory=list)
     baseline_analysis: dict[str, str] | None = None
     messages: list[dict[str, str]] = field(default_factory=list)
@@ -253,6 +255,7 @@ class AppState:
         self.selected_crises = parsed_crises
         self.cash_flows = parsed_cfs
         self.solver_result = None
+        self.sensitivity_scan = None
 
     def import_plan_json(self, raw_json: str) -> None:
         """Parses raw JSON text and loads validated plan parameters into RAM state."""

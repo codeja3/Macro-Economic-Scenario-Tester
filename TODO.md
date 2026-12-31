@@ -72,3 +72,12 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 9.3**: Upgrade `scripts/download_historical_data.py` to discover latest HTTPS `ie_data.xls` from `https://shillerdata.com/` with unit tests and refresh `data/historical_regimes.csv` through 2026.
 - [x] **Task 9.4**: Wire `Annual Portfolio Fee / ER (%)` slider in `sidebar.py`, `.json` plan state & dynamic CSV date range in `state.py`/`sidebar.py`, and math explainer in `app.py` with TDD tests.
 - [x] **Task 9.5**: Sync `README.md`, `MANUAL.md`, and `TODO.md` and run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`).
+
+## Phase 10: Diagnostics Suite, Multi-Tab Workspace & Upgraded AI Analyst Tools (SDD/TDD)
+- [x] **Task 10.1**: Lock Phase 10 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, and `MEMORY.md` on branch `phase-10-diagnostics-tabs-tools`.
+- [x] **Task 10.2**: Implement Sensitivity Tornado scanner (`run_sensitivity_scan`) and Year-by-Year Cash-Flow Ledger (`build_annual_ledger`, `ledger_to_csv`) in `src/mest/core/diagnostics.py` with TDD tests in `tests/test_diagnostics.py`.
+- [x] **Task 10.3**: Add `solve_safe_monthly_withdrawal` and `run_sensitivity_scan` deterministic Polars tool calling to `src/mest/llm/orchestrator.py` with sync & async TDD tests in `tests/test_llm.py`.
+- [x] **Task 10.4**: Add Plotly Tornado chart (`build_sensitivity_tornado_figure`), Stress Lab & Ledger component (`src/mest/ui/components/diagnostics.py`), and 4-tab NiceGUI workspace navigation (`src/mest/ui/app.py`) with TDD unit & headless `User` tests.
+- [x] **Task 10.5**: Sync `README.md`, `MANUAL.md`, and `TODO.md`, run full verification (`pytest --cov`, `ruff`, `mypy --strict`, `bandit`, `deptry`), and launch `uv run mest` from the branch for live testing.
+- [x] **Task 10.6**: Rename `AI Co-Pilot` tab to `AI Analyst` and replace inline CoT/SR accordions with a discreet `Reasoning` pop-up modal uniting Chain of Thought and Self-Reflection.
+- [x] **Task 10.7**: Style workspace tabs as pronounced segmented navigation pills and pair every slider across sidebar, guardrails, and solver with a synced fine-precision type-in box (`labeled_slider`).
