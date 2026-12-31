@@ -43,7 +43,7 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 5.13**: Support Ollama's native `"thinking"` stream field in `orchestrator.py`, forward saved `baseline_analysis` into follow-up chat `chat_history`, and show live waiting/thinking status + non-empty fallback in `dashboard.py`.
 
 ## Phase 6: Pro Analytics Workbench & Quantitative AI Co-Pilot (SDD/TDD)
-- [ ] **Task 6.1**: Implement circular Block Bootstrap (`bootstrap_block_size_months`), Rolling Historical Cohorts (`historical_rolling` with worst/best cohort dates), and Polars `monthly_percentiles` (`p10/p25/p50/p75/p90`) in `src/mest/core/simulator.py`.
+- [x] **Task 6.1**: Implement circular Block Bootstrap (`bootstrap_block_size_months`), Rolling Historical Cohorts (`historical_rolling` with worst/best cohort dates), and Polars `monthly_percentiles` (`p10/p25/p50/p75/p90`) in `src/mest/core/simulator.py`.
 - [ ] **Task 6.2**: Implement binary-search Safe Bridge Withdrawal Solver (`solve_safe_bridge_withdrawal`, `SolverResult`) in `src/mest/core/solver.py`.
 - [ ] **Task 6.3**: Upgrade `src/mest/llm/orchestrator.py` to structured `/api/chat`, local `simulate_what_if` tool calling with non-tool fallback, and `filter_chat_models()`.
 - [ ] **Task 6.4**: Upgrade `src/mest/ui/dashboard.py` with Percentile Fan Chart + Sample Paths toggle, Rolling Historical Cohorts mode, Block Size slider, Safe Withdrawal Solver panel, Side-by-Side Scenario Comparison, filtered Ollama models, and verified Polars What-If chat cards + `tests/test_ui.py` coverage.
