@@ -1,6 +1,8 @@
 """Headless NiceGUI User tests for the MEST NiceGUI + Plotly frontend."""
 
+from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from nicegui import ui
@@ -26,6 +28,8 @@ def test_nicegui_modules_privacy_no_external_urls_pandas_or_streamlit() -> None:
         ui_dir / "charts.py",
         ui_dir / "components" / "sidebar.py",
         ui_dir / "components" / "metrics.py",
+        ui_dir / "components" / "workbench.py",
+        ui_dir / "components" / "analyst.py",
     ]
     for fp in required_files:
         assert fp.exists(), f"Missing NiceGUI module: {fp}"
@@ -89,3 +93,108 @@ async def test_nicegui_ollama_offline_fallback() -> None:
                 if el._props.get("label") == "AI Analyst Model"
             ]
             assert len(model_inputs) == 1
+
+
+async def test_nicegui_workbench_solver_and_scenario_comparison() -> None:
+    """Verifies Safe Bridge Withdrawal Solver and Side-by-Side Scenario Comparison."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("Decision Workbench")
+
+            # Pin current scenario
+            user.find("Pin Current Scenario").click()
+            await user.should_see(ui.table)
+            tables = list(user.find(ui.table).elements)
+            assert len(tables) == 1
+            assert [r["Scenario"] for r in tables[0].rows] == ["Active (Current)", "Plan 1"]
+
+            # Clear pinned scenarios
+            user.find("Clear Pinned").click()
+            await user.should_see("Pin up to 3 scenarios")
+
+            # Run Safe Bridge Withdrawal Solver on default parameters (infeasible at 90% target)
+            user.find("Solve Max Safe Bridge Spend").click()
+            await user.should_see("is not feasible", retries=20)
+
+            # Increase principal to $2M and wait for workbench refresh to clear stale solver result
+            principal_slider = next(
+                el
+                for el in user.find(ui.slider).elements
+                if el._props.get("min") == 100_000 and el._props.get("max") == 5_000_000
+            )
+            principal_slider.set_value(2_000_000)
+            await user.should_see("$2,000,000")
+            await user.should_see("Click below to binary-search")
+
+            target_slider = next(
+                el
+                for el in user.find(ui.slider).elements
+                if el._props.get("min") == 70 and el._props.get("max") == 100
+            )
+            target_slider.set_value(80)
+            await user.should_see("80%")
+            user.find("Solve Max Safe Bridge Spend").click()
+            await user.should_see("Max Safe Bridge Spend:", retries=20)
+
+
+async def test_nicegui_async_analyst_baseline_chat_memory_and_what_if_cards() -> None:
+    """Verifies baseline analysis, multi-turn RAM chat with baseline context, and What-If cards."""
+    captured: list[dict[str, Any]] = []
+
+    async def fake_astream(
+        prompt: str,
+        stats: dict[str, Any],
+        model: str = "llama3",
+        **kwargs: Any,
+    ) -> AsyncGenerator[dict[str, str], None]:
+        chat_history = kwargs.get("chat_history")
+        captured.append(
+            {
+                "prompt": prompt,
+                "stats": stats,
+                "model": model,
+                "chat_history": list(chat_history) if chat_history else [],
+                "base_config": kwargs.get("base_config"),
+            }
+        )
+        if len(captured) == 1:
+            yield {"type": "thought", "content": "Analyzing baseline."}
+            yield {"type": "reflection", "content": "Baseline math verified."}
+            yield {"type": "response", "content": "Baseline shows moderate bridge risk."}
+        else:
+            yield {"type": "tool_result", "content": "Verified Polars What-If: Success 94.0% (+12.0 pp)"}
+            yield {"type": "response", "content": "Cutting bridge spend raises survival to 94%."}
+
+    with (
+        patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])),
+        patch("mest.ui.components.analyst.astream_analysis", side_effect=fake_astream),
+    ):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("AI Scenario Analyst")
+
+            # Run baseline analysis
+            user.find("Run AI Scenario Analysis").click()
+            await user.should_see("Baseline shows moderate bridge risk.")
+
+            # Send follow-up What-If question from pinned chat bar
+            chat_input = next(
+                el
+                for el in user.find(ui.input).elements
+                if "Ask a question" in str(el._props.get("placeholder", ""))
+            )
+            chat_input.set_value("What if I cut bridge spending to $4,500?")
+            user.find("Send").click()
+
+            await user.should_see("Verified Polars What-If: Success 94.0%")
+            await user.should_see("Cutting bridge spend raises survival to 94%.")
+            # Baseline narrative stays visible
+            await user.should_see("Baseline shows moderate bridge risk.")
+
+    assert len(captured) == 2
+    assert captured[1]["base_config"] is not None
+    assert any(
+        "Baseline shows moderate bridge risk." in m["content"]
+        for m in captured[1]["chat_history"]
+    )
