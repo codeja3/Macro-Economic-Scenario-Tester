@@ -83,25 +83,23 @@ The main canvas is organized into four clean tabs beneath the live KPI cards:
 3. **Stress Lab & Ledger:**
    * **Sensitivity Tornado:** Click **Run Sensitivity Scan** to perturb Spending, Principal, Fees, Horizon, and Macro/Equity assumptions (±1 step with shared random seed) and rank your single largest risk driver.
    * **Year-by-Year Cash-Flow Ledger:** Inspect annual beginning/ending balances (`P50` median, `P10` worst 10%, `P90` best 10%) alongside planned base spending and scheduled cash flows, and click **Export CSV** to download `mest-annual-ledger.csv` locally.
-4. **AI Co-Pilot:** Baseline narrative analysis and multi-turn RAM conversation (typing in the persistent bottom chat bar from any tab automatically switches to **AI Co-Pilot**).
+4. **AI Analyst:** Baseline narrative analysis and multi-turn RAM conversation (typing in the persistent bottom chat bar from any tab automatically switches to **AI Analyst**).
 
 * **Save / Load Plan (`.json`):** Use **Save Plan** and **Load Plan** in the top navigation bar to download or restore a local `.json` snapshot of your full configuration (sliders, fee rate, cash flows, guardrails, and selected crises) without writing anything to a server or cloud database.
 
 ---
 
-## 5. Using the AI Co-Pilot
+## 5. Using the AI Analyst
 
-Open the **AI Co-Pilot** tab (or type directly into the frosted-glass chat bar pinned at the bottom of the screen from any tab).
+Open the **AI Analyst** tab (or type directly into the frosted-glass chat bar pinned at the bottom of the screen from any tab).
 
 > [!NOTE]
 > Choose your model via **AI Analyst Model** under **Advanced Settings** in the left drawer. Embedding-only models (such as `bge-m3` or `qwen3-embedding`) are filtered out automatically. Tool-capable models can invoke three deterministic local Polars tools directly inside chat: `simulate_what_if` (parameter overrides), `solve_safe_monthly_withdrawal` (exact safe spend for a target survival rate), and `run_sensitivity_scan` (ranked Tornado risk drivers).
 
 ### Running the Baseline Analysis
 1. Click the **"Run AI Scenario Analysis"** button in the top-right corner of the AI Scenario Analyst card.
-2. The application queries your local Ollama server asynchronously via `httpx` (keeping the UI responsive) and streams the model's output live:
-   * **Chain of Thought (CoT):** Displays step-by-step financial reasoning (including Ollama's native `"thinking"` stream for reasoning models like `gemma4`) under the **Chain of Thought (CoT)** accordion.
-   * **Self-Reflection (SR):** Displays the self-reflection steps under the **Self-Reflection (SR)** accordion, where the model checks its calculations for errors or fallacies.
-   * **Narrative:** The final plain-English translation of your scenario settings and statistical realities streams directly inside the card and remains visible while you chat.
+2. The application queries your local Ollama server asynchronously via `httpx` (keeping the UI responsive) and streams the plain-English narrative directly inside the card.
+3. Click the discreet **Reasoning** button on any response to open a pop-up modal inspecting both **Chain of Thought** (including Ollama's native `"thinking"` stream for reasoning models like `gemma4`) and **Self-Reflection** under one unified view.
 
 ### Chatting with the LLM Analyst
 Use the **"Ask a question about this scenario..."** input box pinned in the bottom bar to converse inside the **Conversation** feed:

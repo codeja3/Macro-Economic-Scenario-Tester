@@ -352,7 +352,7 @@ async def build_dashboard_page() -> None:
             tab_overview = ui.tab("overview", label="Overview & Trajectory", icon="show_chart")
             tab_planning = ui.tab("planning", label="Cash Flows & Guardrails", icon="event_repeat")
             tab_stress = ui.tab("stress", label="Stress Lab & Ledger", icon="analytics")
-            tab_ai = ui.tab("ai", label="AI Co-Pilot", icon="auto_awesome")
+            tab_ai = ui.tab("ai", label="AI Analyst", icon="auto_awesome")
 
         with ui.tab_panels(nav_tabs, value=tab_overview, keep_alive=True).classes("w-full"):
             with ui.tab_panel(tab_overview):

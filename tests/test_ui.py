@@ -187,9 +187,12 @@ async def test_nicegui_async_analyst_baseline_chat_memory_and_what_if_cards() ->
             await user.open("/")
             await user.should_see("AI Scenario Analyst")
 
-            # Run baseline analysis
+            # Run baseline analysis and verify discreet Reasoning modal displays CoT + SR
             user.find("Run AI Scenario Analysis").click()
             await user.should_see("Baseline shows moderate bridge risk.")
+            user.find("Reasoning").click()
+            await user.should_see("Analyzing baseline.")
+            await user.should_see("Baseline math verified.")
 
             # Send follow-up What-If question from pinned chat bar
             chat_input = next(
@@ -290,7 +293,7 @@ async def test_nicegui_phase10_multitab_stress_lab_tornado_and_ledger() -> None:
             await user.should_see("Overview & Trajectory")
             await user.should_see("Cash Flows & Guardrails")
             await user.should_see("Stress Lab & Ledger")
-            await user.should_see("AI Co-Pilot")
+            await user.should_see("AI Analyst")
 
             # Navigate to Stress Lab & Ledger tab
             user.find("Stress Lab & Ledger").click()

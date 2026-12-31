@@ -254,9 +254,9 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
   - Pure Polars data transformations (no Pandas in UI).
   - Full active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`, `bootstrap_block_size_months`, rolling extremes) passed in `stats_payload`.
 - **UI Layout & Multi-Tab Workspace (`app.py`, `components/diagnostics.py`, `components/analyst.py`)**:
-  - Keep the **5 KPI Cards** pinned above a clean 4-tab workspace (`Overview & Trajectory`, `Cash Flows & Guardrails`, `Stress Lab & Ledger`, `AI Co-Pilot`) with `keep_alive=True`, plus a persistent frosted-glass `ui.footer()` chat bar that automatically switches to **AI Co-Pilot** when a user sends a question from any tab.
+  - Keep the **5 KPI Cards** pinned above a clean 4-tab workspace (`Overview & Trajectory`, `Cash Flows & Guardrails`, `Stress Lab & Ledger`, `AI Analyst`) with `keep_alive=True`, plus a persistent frosted-glass `ui.footer()` chat bar that automatically switches to **AI Analyst** when a user sends a question from any tab.
   - Keep per-client conversation memory, pinned scenarios, solver output, and persisted baseline analysis strictly in RAM (discarded on tab close/reload) AND forward baseline + prior turns + `base_config` into `astream_analysis`.
-  - Render `tool_result` (verified Polars What-If, Safe-Spend Solver, and Sensitivity Scan cards), live native `"thinking"` status, CoT/SR accordions, and decomposed `sub_question` blocks cleanly.
+  - Render `tool_result` (verified Polars What-If, Safe-Spend Solver, and Sensitivity Scan cards), live native `"thinking"` status, a discreet **Reasoning** pop-up modal uniting Chain of Thought and Self-Reflection, and decomposed `sub_question` blocks cleanly.
 
 ---
 
@@ -334,8 +334,8 @@ The project is built in ten discrete, incremental phases adhering strictly to SD
   - Configurable `annual_fee_rate` (`0.00%–5.00%` engine, `0.00%–2.50%` UI slider) compounded monthly as `(1 - f)^(1/12)` across all simulation modes, solver, crises, What-If tool, and `.json` plan serialization.
   - HTTPS discovery via `https://shillerdata.com/` in `scripts/download_historical_data.py` and refreshed `data/historical_regimes.csv` covering `1871-02-01` through `2026-09-01`.
 
-### Phase 10: Diagnostics Suite, Multi-Tab Workspace & Upgraded AI Co-Pilot Tools (SDD/TDD)
-- **Goal**: Upgrade MEST into an auditable multi-view analytical workstation with Sensitivity Tornado diagnostics, a Year-by-Year Cash-Flow Ledger with CSV export, and solver + sensitivity Polars tools for the local Ollama AI Co-Pilot.
+### Phase 10: Diagnostics Suite, Multi-Tab Workspace & Upgraded AI Analyst Tools (SDD/TDD)
+- **Goal**: Upgrade MEST into an auditable multi-view analytical workstation with Sensitivity Tornado diagnostics, a Year-by-Year Cash-Flow Ledger with CSV export, and solver + sensitivity Polars tools for the local Ollama AI Analyst.
 - **Deliverables**:
   - `src/mest/core/diagnostics.py` (`run_sensitivity_scan`, `build_annual_ledger`, `ledger_to_csv`) with TDD tests in `tests/test_diagnostics.py`.
   - `solve_safe_monthly_withdrawal` and `run_sensitivity_scan` deterministic Polars tool schemas & executors in `src/mest/llm/orchestrator.py` with sync & async TDD tests.

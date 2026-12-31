@@ -1,4 +1,4 @@
-"""Async streaming AI Scenario Analyst & floating light footer Chat Frame for NiceGUI."""
+"""Async streaming AI Analyst & floating light footer Chat Frame for NiceGUI."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +26,52 @@ def _append_sub_q(existing: str, content: str, *, include_empty: bool) -> str:
     return f"{existing}{sep}**Sub-Question:** {content}\n\n"
 
 
+def _create_reasoning_dialog(
+    model_label: str,
+    initial_thought: str = "",
+    initial_reflection: str = "",
+) -> tuple[ui.dialog, ui.markdown, ui.markdown]:
+    """Creates a clean pop-up modal uniting Chain of Thought and Self-Reflection under Reasoning."""
+    with ui.dialog() as dialog, ui.card().classes(
+        "mest-surface p-6 w-[680px] max-w-[92vw] max-h-[82vh] overflow-y-auto gap-4"
+    ):
+        with ui.row().classes("w-full items-center justify-between no-wrap"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("psychology", size="20px").classes("text-blue-600")
+                with ui.column().classes("gap-0"):
+                    ui.label("Reasoning").classes("text-base font-semibold text-slate-900")
+                    ui.label(f"Model: {model_label}").classes("text-[11px] text-slate-400")
+            ui.button(icon="close", on_click=dialog.close).props(
+                "flat round dense size=sm color=grey-7"
+            )
+
+        ui.separator().classes("bg-slate-200/80")
+
+        with ui.column().classes("w-full gap-1.5"):
+            ui.label("CHAIN OF THOUGHT").classes(
+                "text-[11px] font-semibold uppercase tracking-widest text-slate-400"
+            )
+            thought_md = ui.markdown(
+                initial_thought or "*No chain-of-thought tokens emitted.*"
+            ).classes(
+                "text-xs text-slate-700 leading-relaxed bg-slate-50 border border-slate-200/80 "
+                "rounded-xl p-3.5 w-full"
+            )
+
+        with ui.column().classes("w-full gap-1.5"):
+            ui.label("SELF-REFLECTION").classes(
+                "text-[11px] font-semibold uppercase tracking-widest text-slate-400"
+            )
+            reflection_md = ui.markdown(
+                initial_reflection or "*No self-reflection tokens emitted.*"
+            ).classes(
+                "text-xs text-slate-700 leading-relaxed bg-slate-50 border border-slate-200/80 "
+                "rounded-xl p-3.5 w-full"
+            )
+
+    return dialog, thought_md, reflection_md
+
+
 @dataclass
 class _StreamState:
     """Accumulates live CoT, Self-Reflection, and Response markdown streams."""
@@ -34,6 +80,7 @@ class _StreamState:
     thought_md: ui.markdown
     reflection_md: ui.markdown
     response_md: ui.markdown
+    reasoning_btn: ui.button
     thought: str = ""
     reflection: str = ""
     response: str = ""
@@ -44,14 +91,16 @@ class _StreamState:
         if chunk_type == "thought":
             self.thought += content
             self.thought_md.set_content(self.thought)
+            self.reasoning_btn.set_visibility(True)
             if not self.response and not self.reasoning_notice_shown:
                 self.response_md.set_content(
-                    f"*`{self.model}` is reasoning — expand **Chain of Thought** above to watch live...*"
+                    f"*`{self.model}` is reasoning — click **Reasoning** to watch live...*"
                 )
                 self.reasoning_notice_shown = True
         elif chunk_type == "reflection":
             self.reflection += content
             self.reflection_md.set_content(self.reflection)
+            self.reasoning_btn.set_visibility(True)
         elif chunk_type == "tool_result":
             prefix = "\n\n" if self.response else ""
             self.response += f"{prefix}> **{content}**\n\n"
@@ -94,21 +143,22 @@ async def _stream_into_card(  # noqa: PLR0913
     base_config: SimulationConfig | None = None,
     historical_df: pl.DataFrame | None = None,
 ) -> tuple[str, str, str]:
-    """Asynchronously streams CoT, SR, What-If tool results, and response into a NiceGUI column."""
-    with container:
-        with ui.expansion("Chain of Thought (CoT)", icon="psychology", value=False).classes(
-            "w-full bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-600"
-        ):
-            thought_md = ui.markdown("").classes("text-xs text-slate-600 leading-relaxed")
-        with ui.expansion("Self-Reflection (SR)", icon="fact_check", value=False).classes(
-            "w-full bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-600"
-        ):
-            reflection_md = ui.markdown("").classes("text-xs text-slate-600 leading-relaxed")
-        response_md = ui.markdown(f"*Waiting for `{model}`...*").classes(
-            "text-sm text-slate-800 leading-relaxed w-full mt-2"
-        )
+    """Asynchronously streams response into a NiceGUI column with a discreet Reasoning modal."""
+    reasoning_dialog, thought_md, reflection_md = _create_reasoning_dialog(model)
 
-    stream = _StreamState(model, thought_md, reflection_md, response_md)
+    with container:
+        response_md = ui.markdown(f"*Waiting for `{model}`...*").classes(
+            "text-sm text-slate-800 leading-relaxed w-full"
+        )
+        with ui.row().classes("w-full justify-end"):
+            reasoning_btn = (
+                ui.button("Reasoning", icon="psychology", on_click=reasoning_dialog.open)
+                .props("flat dense no-caps size=sm color=slate-6")
+                .classes("rounded-full px-2.5 text-xs text-slate-500 hover:text-blue-700")
+            )
+            reasoning_btn.set_visibility(False)
+
+    stream = _StreamState(model, thought_md, reflection_md, response_md, reasoning_btn)
     async for chunk in astream_analysis(
         prompt,
         stats_payload,
@@ -122,7 +172,7 @@ async def _stream_into_card(  # noqa: PLR0913
     return stream.finalize()
 
 
-def _render_saved_message(msg: dict[str, str]) -> None:
+def _render_saved_message(msg: dict[str, str], model_label: str = "Ollama") -> None:
     """Renders one persisted user or assistant message bubble inside the chat container."""
     is_user = msg.get("role") == "user"
     card_cls = (
@@ -132,19 +182,27 @@ def _render_saved_message(msg: dict[str, str]) -> None:
     )
     badge = "You" if is_user else "MEST Analyst"
     badge_cls = "text-blue-700" if is_user else "text-slate-500"
+    has_reasoning = bool(msg.get("thought") or msg.get("reflection"))
+    dialog = (
+        _create_reasoning_dialog(
+            model_label,
+            initial_thought=msg.get("thought", ""),
+            initial_reflection=msg.get("reflection", ""),
+        )[0]
+        if has_reasoning
+        else None
+    )
+
     with ui.card().classes(f"w-full border shadow-none rounded-2xl {card_cls} p-4 gap-1.5"):
-        ui.label(badge).classes(f"text-[11px] font-semibold uppercase tracking-wider {badge_cls}")
+        with ui.row().classes("w-full items-center justify-between no-wrap"):
+            ui.label(badge).classes(
+                f"text-[11px] font-semibold uppercase tracking-wider {badge_cls}"
+            )
+            if dialog is not None:
+                ui.button("Reasoning", icon="psychology", on_click=dialog.open).props(
+                    "flat dense no-caps size=sm color=slate-6"
+                ).classes("rounded-full px-2 text-xs text-slate-500 hover:text-blue-700")
         ui.markdown(msg.get("content", "")).classes("text-sm text-slate-800 leading-relaxed")
-        if msg.get("thought"):
-            with ui.expansion("Thought process", icon="psychology", value=False).classes(
-                "w-full bg-slate-50 border border-slate-200/70 rounded-lg text-xs text-slate-600"
-            ):
-                ui.markdown(msg["thought"]).classes("text-xs text-slate-600")
-        if msg.get("reflection"):
-            with ui.expansion("Self-reflection", icon="fact_check", value=False).classes(
-                "w-full bg-slate-50 border border-slate-200/70 rounded-lg text-xs text-slate-600"
-            ):
-                ui.markdown(msg["reflection"]).classes("text-xs text-slate-600")
 
 
 def build_analyst_and_chat(
@@ -250,7 +308,7 @@ def build_analyst_and_chat(
         user_msg = {"role": "user", "content": prompt}
         state.messages.append(user_msg)
         with chat_container:
-            _render_saved_message(user_msg)
+            _render_saved_message(user_msg, model_label=state.selected_model)
             with ui.card().classes(
                 "w-full border shadow-none rounded-2xl bg-white border-slate-200/90 mr-8 p-4 gap-1.5"
             ):

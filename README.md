@@ -26,14 +26,14 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - **Named Historical Crisis Overlays:** One-click overlay of **1929 Depression**, **1966 Stagflation**, **1973 Oil Shock**, **2000 Dot-Com**, and **2008 Financial Crisis** replayed against your exact plan directly on the Percentile Fan Chart.
    - **Opt-In Local Plan JSON:** Export or import complete plans (`.json`) via the header bar while keeping active session state strictly in RAM.
 4. **Stress Lab, Ledger & Decision Workbench:**
-   - **Multi-Tab Workspace:** Clean 4-tab navigation (**Overview & Trajectory**, **Cash Flows & Guardrails**, **Stress Lab & Ledger**, **AI Co-Pilot**) below a persistent live 5-KPI summary strip.
+   - **Multi-Tab Workspace:** Clean 4-tab navigation (**Overview & Trajectory**, **Cash Flows & Guardrails**, **Stress Lab & Ledger**, **AI Analyst**) below a persistent live 5-KPI summary strip.
    - **Sensitivity Tornado Chart:** One-click shared-seed ±1-step Polars sweep ranking which assumption (Spending, Principal, Fees, Horizon, Return/Inflation/Volatility, or Equity Allocation) moves survival odds the most.
    - **Year-by-Year Cash-Flow Ledger:** Auditable annual table (Start/End P50, P10, P90 balances, planned base spending, scheduled incomes/expenses, net withdrawals) with one-click local `.csv` export.
    - **Safe Monthly Spending Solver & Side-by-Side Scenario Comparison:** Binary search over Polars (honoring active cash flows, fees, and guardrails) plus up to 3 RAM-pinned plans with exact deltas.
-5. **Quantitative AI Co-Pilot:**
+5. **Quantitative AI Analyst:**
    - Uses local LLMs (like `gemma4:e4b` or `llama3`) via native async `httpx` streaming against Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
    - Supports **three verified local Polars tools** (`simulate_what_if`, `solve_safe_monthly_withdrawal`, and `run_sensitivity_scan`, with automatic fallback for non-tool models) so What-If, safe-spend, and risk-driver questions return exact Polars numbers directly inside the chat.
-   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat and a persistent bottom chat bar that auto-switches to **AI Co-Pilot**.
+   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** (accessible via a discreet **Reasoning** pop-up modal) with baseline-aware multi-turn RAM chat and a persistent bottom chat bar that auto-switches to **AI Analyst**.
 6. **Interactive Data Visualization:** Pure-Python **Plotly** (`ui.plotly`) **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) with historical crisis overlays, **Sensitivity Tornado Charts**, and batched **100 Sample Paths** charts powered purely by Polars with smooth zoom, pan, and hover tooltips — zero external font/CDN requests.
 
 ---
