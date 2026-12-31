@@ -249,6 +249,7 @@ async def test_nicegui_phase8_cashflows_guardrails_crises_and_plan_actions() -> 
             await user.open("/")
             await user.should_see("Cash Flows & Guardrails")
             await user.should_see("Historical Crisis Overlays")
+            await user.should_see("Annual Portfolio Fee / ER (%)")
             await user.should_see("Save Plan")
             await user.should_see("Load Plan")
 

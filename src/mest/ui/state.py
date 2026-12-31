@@ -86,6 +86,7 @@ class AppState:
     inflation_pct: float = 3.0
     equity_weight_pct: int = 60
     bootstrap_block_size_months: int = 12
+    annual_fee_pct: float = 0.0
     num_paths: int = 10_000
     seed: int = 42
     cash_flows: list[CashFlowEvent] = field(default_factory=list)
@@ -130,6 +131,7 @@ class AppState:
             guardrail_enabled=bool(self.guardrail_enabled),
             guardrail_drawdown_threshold=float(self.guardrail_drawdown_threshold_pct) / 100.0,
             guardrail_withdrawal_cut=float(self.guardrail_withdrawal_cut_pct) / 100.0,
+            annual_fee_rate=float(self.annual_fee_pct) / 100.0,
         )
 
     def build_stats_payload(
@@ -149,6 +151,7 @@ class AppState:
             "inflation_annual": round(config.inflation_annual, 6),
             "equity_weight": config.equity_weight,
             "bootstrap_block_size_months": config.bootstrap_block_size_months,
+            "annual_fee_rate": round(config.annual_fee_rate, 6),
             "cash_flows": [cashflow_to_dict(cf) for cf in config.cash_flows],
             "guardrail_enabled": config.guardrail_enabled,
             "guardrail_drawdown_threshold": config.guardrail_drawdown_threshold,
@@ -179,6 +182,7 @@ class AppState:
             "inflation_pct": float(self.inflation_pct),
             "equity_weight_pct": int(self.equity_weight_pct),
             "bootstrap_block_size_months": int(self.bootstrap_block_size_months),
+            "annual_fee_pct": float(self.annual_fee_pct),
             "num_paths": int(self.num_paths),
             "seed": int(self.seed),
             "guardrail_enabled": bool(self.guardrail_enabled),
@@ -236,6 +240,7 @@ class AppState:
         self.bootstrap_block_size_months = _clamp_int(
             data.get("bootstrap_block_size_months"), 1, 60, 12
         )
+        self.annual_fee_pct = _clamp_float(data.get("annual_fee_pct"), 0.0, 5.0, 0.0)
         self.num_paths = _clamp_int(data.get("num_paths"), 1_000, 20_000, 10_000)
         self.seed = _clamp_int(data.get("seed"), 1, 1_000_000, 42)
         self.guardrail_enabled = bool(data.get("guardrail_enabled", False))
