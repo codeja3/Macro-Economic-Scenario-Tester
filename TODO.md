@@ -51,7 +51,7 @@ This document lists the step-by-step implementation tasks mapped to the developm
 
 ## Phase 7: NiceGUI + Plotly + Async `httpx` Migration (SDD/TDD)
 - [x] **Task 7.1**: Lock Phase 7 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, `MEMORY.md` and add `nicegui`, `plotly`, `httpx`, and `pytest-asyncio` to `pyproject.toml`.
-- [ ] **Task 7.2**: Implement `src/mest/ui/state.py` (per-client RAM `AppState`, LRU simulation cache, TTL Ollama cache) and `src/mest/ui/charts.py` (pure-Python Plotly fan & sample-path figures) with TDD tests in `tests/test_ui_state_charts.py`.
+- [x] **Task 7.2**: Implement `src/mest/ui/state.py` (per-client RAM `AppState`, LRU simulation cache, TTL Ollama cache) and `src/mest/ui/charts.py` (pure-Python Plotly fan & sample-path figures) with TDD tests in `tests/test_ui_state_charts.py`.
 - [ ] **Task 7.3**: Add native async `httpx.AsyncClient` streaming (`astream_analysis`, `astream_cot_sr`, `adecompose_query`, `afetch_ollama_models`) to `src/mest/llm/orchestrator.py` with async TDD tests in `tests/test_llm.py`.
 - [ ] **Task 7.4**: Implement NiceGUI shell (`src/mest/ui/app.py`), `components/sidebar.py`, and `components/metrics.py` with headless NiceGUI `User` TDD tests.
 - [ ] **Task 7.5**: Implement `components/workbench.py` (Solver + Side-by-Side Scenario Comparison) and `components/analyst.py` (Baseline Narrative + async streaming CoT/SR/What-If chat + pinned footer input) with headless `User` TDD tests.
