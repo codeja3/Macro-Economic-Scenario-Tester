@@ -247,7 +247,10 @@ def _render_drawer_body(
                         step=5,
                         value=state.equity_weight_pct,
                         fmt=lambda v: f"{int(v)}% Eq / {100 - int(v)}% Bond",
-                        tooltip_text="S&P 500 weight; remainder allocated to 10-Yr U.S. Treasury yields, deflated by CPI.",
+                        tooltip_text=(
+                            "S&P 500 weight; remainder allocated to constant-maturity 10-Yr U.S. "
+                            "Treasury total returns (coupon + price change), deflated by CPI."
+                        ),
                         on_change=_make_updater(
                             state,
                             "equity_weight_pct",
@@ -272,8 +275,10 @@ def _render_drawer_body(
                     emp_ret, emp_vol, emp_inf = compute_historical_regime_stats(
                         hist_df, equity_weight=state.equity_weight_pct / 100.0
                     )
+                    min_yr = str(hist_df["date"][0])[:4] if hist_df.height > 0 else "1871"
+                    max_yr = str(hist_df["date"][-1])[:4] if hist_df.height > 0 else "2026"
                     ui.label(
-                        f"Empirical 1871-2023: {emp_ret * 100:.2f}% mean · "
+                        f"Empirical {min_yr}-{max_yr}: {emp_ret * 100:.2f}% mean · "
                         f"{emp_vol * 100:.1f}% vol · {emp_inf * 100:.2f}% CPI"
                     ).classes(
                         "text-xs text-slate-600 bg-slate-50 border border-slate-200/80 "
@@ -293,6 +298,20 @@ def _render_drawer_body(
             ).props("dense outlined bg-color=white").classes("w-full mb-3")
 
             _macro_controls()
+
+            _labeled_slider(
+                "Annual Portfolio Fee / ER (%)",
+                min_val=0.0,
+                max_val=2.5,
+                step=0.05,
+                value=state.annual_fee_pct,
+                fmt=lambda v: f"{v:.2f}%",
+                tooltip_text=(
+                    "Annual portfolio expense ratio or advisory fee drag "
+                    "(e.g., 0.05% index ETF or 1.00% AUM fee), compounded monthly."
+                ),
+                on_change=_make_updater(state, "annual_fee_pct", float, on_params_change),
+            )
 
         ui.separator().classes("bg-slate-200/70")
         _render_advanced_settings(state, on_params_change, on_model_change)

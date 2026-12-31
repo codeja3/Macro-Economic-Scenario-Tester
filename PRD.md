@@ -2,7 +2,7 @@
 ## 1. Project Overview
 **Name:** Macro-Economic Scenario Tester (MEST)
 **Type:** Financial Analytics Dashboard
-**Objective:** Develop a reactive, high-performance decumulation stress-testing application. The tool will evaluate custom withdrawal strategies—specifically multi-stage bridge periods—against both historical economic regimes and stochastic (Monte Carlo) simulations.
+**Objective:** Develop a reactive, high-performance decumulation stress-testing application. The tool will evaluate custom retirement spending strategies—base spending layered with structured income streams, lumpy events, and dynamic spending guardrails—against both historical economic regimes and stochastic (Monte Carlo) simulations.
 
 ## 2. Problem Statement
 Standard decumulation calculators rely on deterministic, linear return assumptions, which mask Sequence of Returns Risk (SORR). Furthermore, off-the-shelf tools poorly handle complex early decumulation phases where withdrawals are staged across different account types before standard retirement age. There is a need for a highly responsive, local-first engine that strictly evaluates these phased withdrawal strategies against massive probabilistic datasets and historical market shocks.
@@ -23,7 +23,7 @@ Standard decumulation calculators rely on deterministic, linear return assumptio
 ### 4.2. Reactive Frontend Interface
 **Framework:** NiceGUI (FastAPI/Uvicorn + Vue/Quasar) with Plotly visualizations, running purely locally (`uv run mest`).
 
-**Input Controls:** Sidebar toggles and sliders for portfolio starting value, horizon, base monthly spending, and macroeconomic assumptions (volatility, mean return, inflation, equity allocation, block size), plus a structured Cash-Flow & Lumpy Events timeline (COLA-indexed or fixed nominal), optional bear-market Spending Guardrails, Named Historical Crisis overlays, and opt-in local `.json` plan export/import. All technical inputs must include inline definitions/tooltips to assist users without an economics background.
+**Input Controls:** Sidebar toggles and sliders for portfolio starting value, horizon, base monthly spending, annual portfolio fee / expense ratio, and macroeconomic assumptions (volatility, mean return, inflation, equity allocation, block size), plus a structured Cash-Flow & Lumpy Events timeline (COLA-indexed or fixed nominal), optional bear-market Spending Guardrails, Named Historical Crisis overlays, and opt-in local `.json` plan export/import. All technical inputs must include inline definitions/tooltips to assist users without an economics background.
 
 **Visualizations:** Render decumulation paths and percentile fan charts dynamically with Plotly. The UI must clearly highlight strategy failures (principal depletion) and update smoothly via event-driven WebSocket bindings without full-engine recalculation overhead.
 

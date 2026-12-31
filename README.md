@@ -7,7 +7,7 @@
 [![Polars](https://img.shields.io/badge/engine-Polars-orange.svg)](https://pola.rs/)
 [![Local LLM](https://img.shields.io/badge/LLM-Ollama-000000.svg)](https://ollama.com/)
 
-MEST (Macro-Economic Scenario Tester) is a high-performance, privacy-first, local-first decumulation stress-testing analytics application. It allows you to model custom phased retirement withdrawals (such as early-retirement bridge periods) and stress-test them against stochastic Monte Carlo distributions or 150+ years of historical U.S. economic data.
+MEST (Macro-Economic Scenario Tester) is a high-performance, privacy-first, local-first decumulation stress-testing analytics application. It allows you to model custom retirement spending plans—layering income streams (Social Security, pensions), lumpy events, expense-ratio fee drag, and bear-market spending guardrails—and stress-test them against stochastic Monte Carlo distributions or 155+ years of historical U.S. economic data (`1871–2026`).
 
 Additionally, MEST integrates with local Ollama instances to run an **AI Scenario Analyst** which utilizes a structured cognitive reasoning architecture (Chain of Thought & Self-Reflection) to generate plain-English risk assessments.
 
@@ -18,8 +18,8 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
 1. **High-Performance Math Engine:** Vectorized Monte Carlo and historical bootstrap simulations powered by [Polars](https://pola.rs/) executing 10,000 × 360-month paths in under **0.2 seconds** (well below the 2-second SLA).
 2. **Three Real-Dollar Simulation Modes:**
    - **Monte Carlo Stochastic:** Generates paths using unbiased arithmetic-mean lognormal return distributions deflated by expected annual inflation into today's real dollars.
-   - **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (configurable 1-60 months, default 12) of paired S&P 500 total returns, 10-Year Treasury yields (configurable equity/bond allocation, default 60/40), and CPI inflation dating back to **1871**.
-   - **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since 1871 and reports your worst and best historical cohort start dates.
+   - **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (configurable 1-60 months, default 12) of paired S&P 500 total returns, constant-maturity 10-Year Treasury total returns (coupon + exact duration/convexity price changes, default 60/40 mix), and CPI inflation covering **1871–2026**, with configurable annual portfolio fee / expense-ratio drag.
+   - **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since 1871 (through September 2026) and reports your worst and best historical cohort start dates.
 3. **Cash Flows, Guardrails & Crisis Overlays:**
    - **Multi-Stream Cash Flows & Lumpy Events:** Layer COLA-adjusted (real) or fixed nominal income streams (Social Security, pensions) and expenses/lump sums (mortgages, tuition, downsizing) onto your base decumulation plan.
    - **Dynamic Spending Guardrails:** Optional Guyton–Klinger bear-market drawdown spending cuts on discretionary withdrawals with live `Avg Spending Cut %` and trigger-rate metrics.
@@ -88,7 +88,7 @@ Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your browser.
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (90 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, COLA/nominal cash flows, dynamic spending guardrails, named historical crisis overlays, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & JSON plan state, scripts, and headless NiceGUI `User` UI flows:
+The project is backed by an offline test suite (95 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, constant-maturity 10-Year Treasury total returns, annual expense-ratio fee drag, COLA/nominal cash flows, dynamic spending guardrails, named historical crisis overlays, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & JSON plan state, scripts, and headless NiceGUI `User` UI flows:
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts

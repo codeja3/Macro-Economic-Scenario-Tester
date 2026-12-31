@@ -74,7 +74,7 @@ date,sp500_tr_return,cpi_index,treasury_10yr_yield
 * **Date**: Format `YYYY-MM-DD` (strictly valid ISO date, unique, and chronologically sorted)
 * **sp500_tr_return**: S&P 500 Total Return (monthly fractional rate; must be finite and $> -1.0$)
 * **cpi_index**: Consumer Price Index monthly fractional inflation change (must be finite and $> -1.0$)
-* **treasury_10yr_yield**: Annualized yield of 10-Year Treasury bonds (must be finite and $> -1.0$; converted to monthly yield as $y_{\text{monthly}} = (1 + y_{\text{annual}})^{1/12} - 1$)
+* **treasury_10yr_yield**: Annualized yield of 10-Year Treasury bonds (must be finite and $> -1.0$; converted to monthly constant-maturity 10-Year Treasury total returns via `compute_treasury_10yr_total_returns` combining monthly coupon income with exact semiannual duration/convexity price changes)
 
 #### Data Loader Integrity Contract (`load_historical_data`)
 - Must reject missing files, empty/header-only CSVs, missing required columns, null/`NaN`/`Inf` values, invalid `YYYY-MM-DD` dates, duplicate or unsorted dates, and returns/yields/CPI $\le -1.0$ by raising `DataLoaderError` (preserving original exception cause via `raise ... from e`).
@@ -104,6 +104,7 @@ class SimulationConfig:
     guardrail_enabled: bool = False            # Enable Guyton-Klinger drawdown spending guardrails
     guardrail_drawdown_threshold: float = 0.20 # Trigger cut when real balance < (1 - threshold) * starting_principal (0.05 - 0.80)
     guardrail_withdrawal_cut: float = 0.10     # Fractional reduction to base withdrawal while triggered (0.0 - 0.50)
+    annual_fee_rate: float = 0.0               # Annual portfolio expense ratio / advisory fee drag (0.0 - 0.05)
 ```
 
 #### Fail-Fast Validation Contract (`SimulationConfig.__post_init__` & `run_simulation`)
@@ -115,6 +116,7 @@ class SimulationConfig:
 - `0.0 <= equity_weight <= 1.0`.
 - `1 <= bootstrap_block_size_months <= 60`.
 - `0.05 <= guardrail_drawdown_threshold <= 0.80` and `0.0 <= guardrail_withdrawal_cut <= 0.50`.
+- `0.0 <= annual_fee_rate <= 0.05`.
 - Every `CashFlowEvent` in `cash_flows` must have non-empty `name`, `kind in ("income", "expense")`, finite `monthly_amount > 0.0`, and `1 <= start_month <= end_month`.
 - `simulation_mode` must be `"stochastic"`, `"historical_bootstrap"`, or `"historical_rolling"`.
 - In historical modes, `historical_df` must be non-empty, contain `sp500_tr_return`, `cpi_index`, and `treasury_10yr_yield`, have no nulls/`NaN`/`Inf`, and have all values $> -1.0$.
@@ -154,13 +156,16 @@ All withdrawals and resulting portfolio balances are expressed in **today's real
      $$\pi_t = (1 + \pi_{\text{annual}})^{1/12} - 1$$
      *(Ensures the expected annual compound factor $E[\prod_{t=1}^{12}(1 + R_{\text{nom}, t})] = 1 + \mu_{\text{annual}}$.)*
    - In `historical_bootstrap` mode (Circular Block Bootstrap):
-     Paired monthly real returns are sampled in contiguous blocks of length $B = \text{bootstrap\_block\_size\_months}$ (wrapping modulo $H$, where $H$ is the number of historical rows) and concatenated to length $M$, preserving multi-month market regimes and inflation waves ($B = 1$ recovers i.i.d. single-month sampling):
-     $$y_{\text{monthly}, k} = (1 + y_{\text{10yr}, k})^{1/12} - 1$$
-     $$R_{\text{nom}, k} = w_e \cdot r_{\text{sp500}, k} + (1 - w_e) \cdot y_{\text{monthly}, k}, \quad \pi_k = \text{cpi\_index}_k$$
+     Paired monthly real returns are sampled in contiguous blocks of length $B = \text{bootstrap\_block\_size\_months}$ (wrapping modulo $H$, where $H$ is the number of historical rows) and concatenated to length $M$, preserving multi-month market regimes and inflation waves ($B = 1$ recovers i.i.d. single-month sampling). The 10-Year Treasury component uses **constant-maturity bond total return** (`compute_treasury_10yr_total_returns`) combining monthly coupon income ($y_{k-1}/12$) with exact semiannual bond price change over remaining maturity $T' = 10 - \frac{1}{12}$ years ($N' = 2T'$) as yields move from $y_{k-1}$ to $y_k$:
+     $$P_{\text{end}, k} = \begin{cases}
+     \frac{y_{k-1}}{y_k}\left(1 - \left(1 + \frac{y_k}{2}\right)^{-2T'}\right) + \left(1 + \frac{y_k}{2}\right)^{-2T'} & y_k \ne 0 \\
+     1 + y_{k-1} T' & y_k = 0
+     \end{cases}$$
+     $$r_{\text{bond}, k} = \frac{y_{k-1}}{12} + (P_{\text{end}, k} - 1), \quad R_{\text{nom}, k} = w_e \cdot r_{\text{sp500}, k} + (1 - w_e) \cdot r_{\text{bond}, k}, \quad \pi_k = \text{cpi\_index}_k$$
    - In `historical_rolling` mode (Rolling Historical Cohorts):
      Evaluates all $K = H - M + 1$ actual contiguous historical cohorts of length $M$ months in `historical_df`, recording `worst_cohort_start_date` and `best_cohort_start_date`.
-3. **Real Monthly Return ($R_{\text{real}, t}$)**:
-   $$R_{\text{real}, t} = \frac{1 + R_{\text{nom}, t}}{1 + \pi_t} - 1$$
+3. **Net Real Monthly Return ($R_{\text{real}, t}$, after Inflation & Annual Fee Drag $f$)**:
+   $$R_{\text{real}, t} = \frac{1 + R_{\text{nom}, t}}{1 + \pi_t} \cdot (1 - f)^{1/12} - 1$$
 4. **Monthly Balance ($S_t$, in real dollars)**:
    $$S_t = \max\bigl(0, (S_{t-1} - W_t) \times (1 + R_{\text{real}, t})\bigr)$$
    *Note: Withdrawals occur at the start of the month, and real growth applies to the remaining balance. NumPy return arrays must be passed directly into Polars without Python `.tolist()` boxing.*
@@ -227,11 +232,12 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 ## 4. UI Layer Specification (NiceGUI + Plotly)
 
 - **Framework & Launch**: Built with **NiceGUI** (`uv run mest`, binding locally to `127.0.0.1:8501`) with a clean SRP layout (`app.py`, `state.py`, `charts.py`, and `components/`). Replaces Streamlit and Altair cleanly.
-- **Controls (`components/sidebar.py`)**: Left drawer with sliders/selects for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
+- **Controls (`components/sidebar.py`)**: Left drawer with sliders/selects for starting principal, simulation duration, base monthly spending, 3-mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap (Block)`, `Historical Rolling Cohorts`), annual return / volatility / inflation (stochastic), equity weight (historical modes, default 60%), block size (`1–60` months, default `12`, bootstrap mode), annual portfolio fee / expense ratio (`0.00%–2.50%`), number of paths, seed, and cached chat-filtered Ollama model selector.
 - **Charts (`charts.py` — Plotly)**:
-  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted).
+  - Default **Percentile Fan Chart (`P10–P90` / `P25–P75` / solid blue `P50` median / dotted red `P10`)** built as pure-Python light-theme `plotly.graph_objects.Figure` via `ui.plotly`, with toggle to **100 Sample Paths** (blue surviving vs. red depleted) and clickable **Named Historical Crisis Overlays** (`1929 Depression`, `1966 Stagflation`, `1973 Oil Shock`, `2000 Dot-Com`, `2008 Financial Crisis`).
   - Worst/best historical cohort callout banner in `historical_rolling` mode.
-- **Workbench Features (`components/workbench.py`)**:
+- **Planning & Workbench Features (`components/planning.py`, `components/workbench.py`)**:
+  - **Income Streams & Lumpy Events** (COLA or fixed nominal) + **Dynamic Spending Guardrails** (Guyton–Klinger drawdown cuts with live spending-cut readout) + header **Save Plan / Load Plan (`.json`)**.
   - **Safe Monthly Spending Solver**: Target success probability slider + async button running `solve_safe_monthly_withdrawal()` off the event loop via `nicegui.run.io_bound`.
   - **Side-by-Side Scenario Comparison**: RAM-only pinned scenarios (up to 3 per browser client) rendered in a `ui.table` with exact `Delta Success` and `Delta Median` vs. the active scenario.
 - **Caching & Paths (`state.py`)**:
@@ -250,7 +256,7 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
 
 ## 5. Development Phases
 
-The project is built in seven discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
+The project is built in nine discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
 
 ### Phase 1: Data Engine & Simulation Core (TDD)
 - **Goal**: Implement historical data parsing and the Monte Carlo simulation core.
@@ -314,6 +320,13 @@ The project is built in seven discrete, incremental phases adhering strictly to 
   - `src/mest/core/crises.py` (5 named historical crisis presets + `run_crisis_overlays()`).
   - Crisis overlay traces in `src/mest/ui/charts.py` and schema-versioned `.json` plan export/import in `src/mest/ui/state.py`.
   - Airy light-theme NiceGUI UI components (`src/mest/ui/components/planning.py`, crisis toggles in `app.py`, Save/Load Plan header actions) with full TDD coverage across core, chart, state, and headless NiceGUI tests.
+
+### Phase 9: Bond Total-Return Math, Expense-Ratio Fee Drag & Refreshed 2024–2026 Data (SDD/TDD)
+- **Goal**: Close the three highest-impact quantitative accuracy gaps in MEST's core math and dataset.
+- **Deliverables**:
+  - Exact constant-maturity 10-Year Treasury total-return calculation (`compute_treasury_10yr_total_returns`) capturing coupon income plus semiannual duration/convexity price moves across historical modes, empirical regime stats, and named crisis overlays.
+  - Configurable `annual_fee_rate` (`0.00%–5.00%` engine, `0.00%–2.50%` UI slider) compounded monthly as `(1 - f)^(1/12)` across all simulation modes, solver, crises, What-If tool, and `.json` plan serialization.
+  - HTTPS discovery via `https://shillerdata.com/` in `scripts/download_historical_data.py` and refreshed `data/historical_regimes.csv` covering `1871-02-01` through `2026-09-01`.
 
 ---
 

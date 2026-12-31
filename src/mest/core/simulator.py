@@ -44,6 +44,7 @@ class SimulationConfig:
     guardrail_enabled: bool = False
     guardrail_drawdown_threshold: float = 0.20
     guardrail_withdrawal_cut: float = 0.10
+    annual_fee_rate: float = 0.0
 
     def _validate_finiteness(self) -> None:
         """Ensures all floating-point parameters are finite numbers."""
@@ -56,6 +57,7 @@ class SimulationConfig:
             "equity_weight": self.equity_weight,
             "guardrail_drawdown_threshold": self.guardrail_drawdown_threshold,
             "guardrail_withdrawal_cut": self.guardrail_withdrawal_cut,
+            "annual_fee_rate": self.annual_fee_rate,
         }
         for name, val in float_fields.items():
             if not math.isfinite(val):
@@ -77,6 +79,8 @@ class SimulationConfig:
             raise ValueError("Parameter 'guardrail_drawdown_threshold' must be between 0.05 and 0.80.")
         if not 0.0 <= self.guardrail_withdrawal_cut <= 0.50:
             raise ValueError("Parameter 'guardrail_withdrawal_cut' must be between 0.0 and 0.50.")
+        if not 0.0 <= self.annual_fee_rate <= 0.05:
+            raise ValueError("Parameter 'annual_fee_rate' must be between 0.0 and 0.05.")
 
     def __post_init__(self) -> None:
         """Validates configuration invariants immediately on construction."""
@@ -140,12 +144,44 @@ def _validate_historical_df(
             )
 
 
+_BOND_REMAINING_YEARS = 10.0 - (1.0 / 12.0)
+_BOND_REMAINING_SEMIANNUAL = 2.0 * _BOND_REMAINING_YEARS
+
+
+def compute_treasury_10yr_total_returns(
+    yields_annual: np.ndarray[Any, Any],
+) -> np.ndarray[Any, Any]:
+    """Computes monthly constant-maturity 10-Yr Treasury total returns.
+
+    Models holding a par 10-year semiannual coupon Treasury purchased at y_{t-1}
+    and revalued one month later (remaining maturity 10 - 1/12 years) at y_t,
+    capturing both monthly coupon income (y_{t-1}/12) and exact semiannual
+    duration/convexity price changes. Row 0 uses y_{-1} = y_0.
+    """
+    y_curr = np.asarray(yields_annual, dtype=np.float64)
+    if y_curr.size == 0:
+        return np.empty(0, dtype=np.float64)
+    y_prev = np.empty_like(y_curr)
+    y_prev[0] = y_curr[0]
+    if y_curr.size > 1:
+        y_prev[1:] = y_curr[:-1]
+
+    coupon_income = y_prev / 12.0
+    near_zero = np.abs(y_curr) < 1e-10
+    safe_y = np.where(near_zero, 1.0, y_curr)
+    disc = (1.0 + safe_y / 2.0) ** (-_BOND_REMAINING_SEMIANNUAL)
+    p_end_nonzero = (y_prev / safe_y) * (1.0 - disc) + disc
+    p_end_zero = 1.0 + y_prev * _BOND_REMAINING_YEARS
+    p_end = np.where(near_zero, p_end_zero, p_end_nonzero)
+    return np.asarray(coupon_income + (p_end - 1.0), dtype=np.float64)
+
+
 def _compute_historical_real_returns_and_cpi(
     historical_df: pl.DataFrame, equity_weight: float
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """Computes paired monthly real portfolio returns and CPI rates from historical data."""
+    """Computes paired monthly real portfolio returns (with bond total return) and CPI rates."""
     treasury_annual = historical_df["treasury_10yr_yield"].to_numpy()
-    treasury_monthly = (1.0 + treasury_annual) ** (1.0 / 12.0) - 1.0
+    treasury_monthly = compute_treasury_10yr_total_returns(treasury_annual)
     sp500_monthly = historical_df["sp500_tr_return"].to_numpy()
     cpi_monthly = np.asarray(historical_df["cpi_index"].to_numpy(), dtype=np.float64)
 
@@ -167,7 +203,7 @@ def compute_historical_regime_stats(
     _validate_historical_df(historical_df)
 
     treasury_annual = historical_df["treasury_10yr_yield"].to_numpy()
-    treasury_monthly = (1.0 + treasury_annual) ** (1.0 / 12.0) - 1.0
+    treasury_monthly = compute_treasury_10yr_total_returns(treasury_annual)
     sp500_monthly = historical_df["sp500_tr_return"].to_numpy()
     cpi_monthly = historical_df["cpi_index"].to_numpy()
 
@@ -180,6 +216,18 @@ def compute_historical_regime_stats(
     ann_vol = vol_monthly * (12.0 ** 0.5)
     ann_inflation = (1.0 + cpi_mean_monthly) ** 12.0 - 1.0
     return ann_return, ann_vol, ann_inflation
+
+
+def _apply_monthly_fee_drag(
+    returns: np.ndarray[Any, Any], annual_fee_rate: float
+) -> np.ndarray[Any, Any]:
+    """Applies exact monthly compounded annual expense-ratio fee drag in-place."""
+    if annual_fee_rate > 0.0:
+        monthly_fee_factor = (1.0 - annual_fee_rate) ** (1.0 / 12.0)
+        returns += 1.0
+        returns *= monthly_fee_factor
+        returns -= 1.0
+    return returns
 
 
 def _build_return_and_inflation_matrices(
@@ -207,7 +255,7 @@ def _build_return_and_inflation_matrices(
         if need_cum_inflation:
             factors = (1.0 + inflation_monthly) ** np.arange(1, m + 1, dtype=np.float64)
             cum_inf = np.broadcast_to(factors[:, None], (m, n)).copy()
-        return returns, cum_inf, None
+        return _apply_monthly_fee_drag(returns, config.annual_fee_rate), cum_inf, None
 
     if historical_df is None:
         raise ValueError(
@@ -236,7 +284,13 @@ def _build_return_and_inflation_matrices(
             if need_cum_inflation
             else None
         )
-        return np.ascontiguousarray(real_hist[indices]), cum_inf, None
+        return (
+            _apply_monthly_fee_drag(
+                np.ascontiguousarray(real_hist[indices]), config.annual_fee_rate
+            ),
+            cum_inf,
+            None,
+        )
 
     # historical_rolling: evaluate every contiguous M-month historical cohort
     _validate_historical_df(historical_df, require_date=True)
@@ -256,7 +310,13 @@ def _build_return_and_inflation_matrices(
         if need_cum_inflation
         else None
     )
-    return np.ascontiguousarray(real_hist[row_indices]), cum_inf, cohort_dates
+    return (
+        _apply_monthly_fee_drag(
+            np.ascontiguousarray(real_hist[row_indices]), config.annual_fee_rate
+        ),
+        cum_inf,
+        cohort_dates,
+    )
 
 
 def _compute_monthly_percentiles(df: pl.DataFrame, m: int) -> dict[str, list[float]]:

@@ -133,6 +133,7 @@ def test_app_state_plan_json_roundtrip_and_validation() -> None:
     state.monthly_withdrawal = 6_250
     state.simulation_mode = "historical_bootstrap"
     state.equity_weight_pct = 75
+    state.annual_fee_pct = 0.65
     state.guardrail_enabled = True
     state.guardrail_drawdown_threshold_pct = 25
     state.guardrail_withdrawal_cut_pct = 15
@@ -150,6 +151,7 @@ def test_app_state_plan_json_roundtrip_and_validation() -> None:
     assert restored.monthly_withdrawal == 6_250
     assert restored.simulation_mode == "historical_bootstrap"
     assert restored.equity_weight_pct == 75
+    assert restored.annual_fee_pct == pytest.approx(0.65)
     assert restored.guardrail_enabled is True
     assert restored.guardrail_drawdown_threshold_pct == 25
     assert restored.guardrail_withdrawal_cut_pct == 15
@@ -161,6 +163,7 @@ def test_app_state_plan_json_roundtrip_and_validation() -> None:
     cfg = restored.build_config(hist_df)
     assert len(cfg.cash_flows) == 2
     assert cfg.guardrail_enabled is True
+    assert cfg.annual_fee_rate == pytest.approx(0.0065)
 
     # Invalid JSON / wrong schema must raise ValueError cleanly
     with pytest.raises(ValueError, match="Invalid"):
