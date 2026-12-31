@@ -123,11 +123,29 @@ def build_sidebar(
     hist_df: pl.DataFrame,
     on_params_change: Callable[[], Any],
     on_model_change: Callable[[], Any] | None = None,
-) -> ui.left_drawer:
+) -> tuple[ui.left_drawer, Callable[[], Any]]:
     """Builds the airy light left parameter drawer bound to per-client AppState."""
     with ui.left_drawer(value=True, bordered=True).classes(
         "bg-white text-slate-800 px-5 py-6 gap-4 border-r border-slate-200/80"
     ).props("width=336") as drawer:
+
+        @ui.refreshable
+        def _drawer_body() -> None:
+            _render_drawer_body(state, hist_df, on_params_change, on_model_change)
+
+        _drawer_body()
+
+    return drawer, _drawer_body.refresh
+
+
+def _render_drawer_body(
+    state: AppState,
+    hist_df: pl.DataFrame,
+    on_params_change: Callable[[], Any],
+    on_model_change: Callable[[], Any] | None,
+) -> None:
+    """Renders all left-drawer sliders and selects (refreshable on JSON plan import)."""
+    with ui.column().classes("w-full gap-4"):
         with ui.column().classes("w-full gap-1"):
             ui.label("PLAN PARAMETERS").classes(
                 "text-[11px] font-semibold uppercase tracking-widest text-slate-400"
@@ -316,5 +334,3 @@ def build_sidebar(
 
         ui.separator().classes("bg-slate-200/70")
         _render_advanced_settings(state, on_params_change, on_model_change)
-
-    return drawer

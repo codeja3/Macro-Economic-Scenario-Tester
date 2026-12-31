@@ -29,6 +29,7 @@ def test_nicegui_modules_privacy_no_external_urls_pandas_or_streamlit() -> None:
         ui_dir / "charts.py",
         ui_dir / "components" / "sidebar.py",
         ui_dir / "components" / "metrics.py",
+        ui_dir / "components" / "planning.py",
         ui_dir / "components" / "workbench.py",
         ui_dir / "components" / "analyst.py",
     ]
@@ -239,3 +240,31 @@ async def test_nicegui_data_loader_error_shows_graceful_banner() -> None:
         async with user_simulation(build_dashboard_page) as user:
             await user.open("/")
             await user.should_see("Failed to load historical data: Corrupt historical CSV")
+
+
+async def test_nicegui_phase8_cashflows_guardrails_crises_and_plan_actions() -> None:
+    """Verifies Cash-Flow presets, Dynamic Guardrails, Crisis Overlays, and Save/Load buttons."""
+    with patch("mest.ui.app.afetch_ollama_models", new=AsyncMock(return_value=["gemma4:e4b"])):
+        async with user_simulation(build_dashboard_page) as user:
+            await user.open("/")
+            await user.should_see("Cash Flows & Guardrails")
+            await user.should_see("Historical Crisis Overlays")
+            await user.should_see("Save Plan")
+            await user.should_see("Load Plan")
+
+            # Add quick Social Security preset
+            user.find("+ Social Security").click()
+            await user.should_see("COLA")
+
+            # Enable Dynamic Spending Guardrails switch
+            guardrail_switch = next(
+                el
+                for el in user.find(ui.switch).elements
+                if "Bear-Market Guardrails" in str(el.text)
+            )
+            guardrail_switch.set_value(True)
+            await user.should_see("Avg Spending Cut")
+
+            # Toggle 1966 Stagflation historical crisis overlay onto the Plotly fan chart
+            user.find("1966 Stagflation").click()
+            await user.should_see("1966-01-01")
