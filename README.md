@@ -15,15 +15,19 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
 ## 🌟 Key Features
 
 1. **High-Performance Math Engine:** Vectorized Monte Carlo and historical bootstrap simulations powered by [Polars](https://pola.rs/) executing 10,000 × 360-month paths in under **0.2 seconds** (well below the 2-second SLA).
-2. **Dual Real-Dollar Simulation Modes:**
+2. **Three Real-Dollar Simulation Modes:**
    - **Monte Carlo Stochastic:** Generates paths using unbiased arithmetic-mean lognormal return distributions deflated by expected annual inflation into today's real dollars.
-   - **Historical Bootstrap:** Randomly samples paired monthly S&P 500 total returns, 10-Year Treasury yields (configurable equity/bond allocation, default 60/40), and CPI inflation dating back to **1871**, deflated into real purchasing-power dollars.
-3. **Phased Retirement Modeling:** Flexible inputs for an early retirement **"Bridge Period"** (configured by month duration and a bridge withdrawal amount) followed by a **"Post-Bridge Period"** withdrawal amount.
-4. **AI Scenario Analyst:**
-   - Uses local LLMs (like `gemma4:e4b` or `llama3`) via Ollama, supporting both XML-tagged output and Ollama's native `"thinking"` stream for reasoning models.
-   - Implements a cognitive reasoning loop: **Decomposed Query Parsing** (for long inputs) $\rightarrow$ **Chain of Thought (CoT)** reasoning $\rightarrow$ **Self-Reflection (SR)** verification.
-   - Displays the baseline narrative and a RAM-only multi-turn chat box directly below the chart, forwarding the baseline analysis and prior turns into follow-up questions.
-5. **Interactive Data Visualization:** Dynamic Altair charts for 100 sample portfolio paths showing successful outcomes (blue) vs failures/depletions (red) with zoom, pan, and hover support.
+   - **Historical Bootstrap (Block):** Resamples contiguous multi-month blocks (configurable 1-60 months, default 12) of paired S&P 500 total returns, 10-Year Treasury yields (configurable equity/bond allocation, default 60/40), and CPI inflation dating back to **1871**.
+   - **Historical Rolling Cohorts:** Deterministically backtests every actual historical retirement start date since 1871 and reports your worst and best historical cohort start dates.
+3. **Decision Workbench:**
+   - **Percentile Fan Chart (`P10-P90` / `P25-P75` / Median)** with one-click toggle to **100 Sample Paths**.
+   - **Safe Bridge Withdrawal Solver:** Binary search over Polars to find the exact maximum monthly bridge spend meeting a target success rate (e.g., 90%).
+   - **Side-by-Side Scenario Comparison:** Pin up to 3 plans in RAM to compare survival rates and ending balances with exact deltas.
+4. **Quantitative AI Scenario Analyst:**
+   - Uses local LLMs (like `gemma4:e4b` or `llama3`) via Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
+   - Supports **local Polars `simulate_what_if` tool calling** (with automatic fallback for non-tool models) so What-If questions return verified simulation deltas directly inside the chat.
+   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat pinned directly below the workbench.
+5. **Interactive Data Visualization:** Dynamic Altair **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) and **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with zoom, pan, and hover tooltips.
 
 ---
 
@@ -33,17 +37,19 @@ MEST is designed with a decoupled, three-tier, local-first analytical layout:
 
 ```mermaid
 graph TD
-    UI[Streamlit Frontend App] -->|User Settings & Params| Core[Polars Data Engine]
-    Core -->|Monte Carlo Simulation Matrices| Stats[Statistical Summary JSON]
-    Stats -->|JSON Payload| Orchestrator[Ollama LLM Orchestration]
-    UI -->|Interactive Prompt| Orchestrator
-    Orchestrator -->|Asynchronous Streamed CoT + SR + Answer| UI
+    UI[Streamlit Frontend App] -->|User Settings & Params| Core[Polars Data Engine & Solver]
+    Core -->|Simulation Matrices & Percentiles| Stats[Statistical Summary JSON]
+    Stats -->|JSON Payload| Orchestrator[Ollama /api/chat Orchestration]
+    Orchestrator -->|simulate_what_if Tool Calls| Core
+    UI -->|Interactive Prompt & RAM History| Orchestrator
+    Orchestrator -->|Streamed CoT + SR + What-If + Answer| UI
 ```
 
 ### Module File References
-* **Frontend UI:** [dashboard.py](src/mest/ui/dashboard.py) manages the sliders, layouts, and sessions.
-* **Math Engine:** [simulator.py](src/mest/core/simulator.py) handles Monte Carlo calculations and historical bootstrap distributions.
-* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages prompts, parses XML tags, and streams LLM output.
+* **Frontend UI:** [dashboard.py](src/mest/ui/dashboard.py) manages the sliders, fan chart, solver, scenario comparison, and chat sessions.
+* **Math Engine:** [simulator.py](src/mest/core/simulator.py) handles Monte Carlo, circular block bootstrap, rolling cohorts, and Polars percentiles.
+* **Withdrawal Solver:** [solver.py](src/mest/core/solver.py) runs binary-search safe bridge withdrawal solving.
+* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages `/api/chat`, local `simulate_what_if` tool calling, XML/thinking streaming, and model filtering.
 * **Scenario Classifier:** [classifier.py](src/mest/llm/classifier.py) deterministically classifies economic regimes.
 
 ---
@@ -76,7 +82,7 @@ This will automatically launch the dashboard in your default browser at `http://
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (blocking IPv4/IPv6 sockets and DNS) covering mathematical edge cases, regime classification, mocked Ollama streams, scripts, and headless Streamlit `AppTest` UI flows (96% branch coverage):
+The project is backed by an offline test suite (73 tests blocking IPv4/IPv6 sockets and DNS) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked Ollama `/api/chat` & What-If tool calls, scripts, and headless Streamlit `AppTest` UI flows (95% branch coverage):
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts

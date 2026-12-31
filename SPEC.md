@@ -24,15 +24,16 @@ src/mest/
 ├── core/
 │   ├── __init__.py
 │   ├── data_loader.py       # Historical CPI, S&P 500, 10-Yr Treasury ingestion & validation
-│   └── simulator.py         # Vectorized Monte Carlo and real-dollar decumulation engine
+│   ├── simulator.py         # Vectorized Monte Carlo, block bootstrap, rolling cohorts & percentiles
+│   └── solver.py            # Binary-search safe bridge withdrawal solver
 │
 ├── llm/
 │   ├── __init__.py
 │   ├── classifier.py        # Deterministic scenario categorization
-│   └── orchestrator.py      # Decomposed, CoT, Self-Reflection & chat-aware streaming
+│   └── orchestrator.py      # /api/chat, What-If tool calling, Decomposed + CoT + SR streaming
 │
 └── ui/
-    └── dashboard.py         # Streamlit frontend
+    └── dashboard.py         # Streamlit workbench (fan chart, scenario comparison, solver, chat)
 
 tests/                       # Pytest suite
 ├── conftest.py
@@ -79,13 +80,14 @@ class SimulationConfig:
     bridge_monthly_withdrawal: float
     post_bridge_monthly_withdrawal: float
     simulation_duration_months: int            # Range: 60 - 360
-    simulation_mode: Literal["stochastic", "historical_bootstrap"]
+    simulation_mode: Literal["stochastic", "historical_bootstrap", "historical_rolling"]
     mean_return_annual: float                  # Arithmetic nominal annual mean (stochastic mode; > -1.0)
     volatility_annual: float                   # Annual log-return volatility (stochastic mode; >= 0.0)
     inflation_annual: float                    # Annual inflation rate (stochastic mode; > -1.0)
     seed: int = 42
     num_paths: int = 10000
-    equity_weight: float = 0.60                # S&P 500 weight in historical_bootstrap (0.0 - 1.0); bond weight = 1 - equity_weight
+    equity_weight: float = 0.60                # S&P 500 weight in historical modes (0.0 - 1.0); bond weight = 1 - equity_weight
+    bootstrap_block_size_months: int = 12      # Contiguous block length (1 - 60 months) for historical_bootstrap
 ```
 
 #### Fail-Fast Validation Contract (`SimulationConfig.__post_init__` & `run_simulation`)
@@ -96,12 +98,14 @@ class SimulationConfig:
 - `num_paths >= 1`.
 - `volatility_annual >= 0.0`, `mean_return_annual > -1.0`, `inflation_annual > -1.0`.
 - `0.0 <= equity_weight <= 1.0`.
-- `simulation_mode` must be `"stochastic"` or `"historical_bootstrap"`.
-- In `historical_bootstrap` mode, `historical_df` must be non-empty, contain `sp500_tr_return`, `cpi_index`, and `treasury_10yr_yield`, have no nulls/`NaN`/`Inf`, and have all values $> -1.0$.
+- `1 <= bootstrap_block_size_months <= 60`.
+- `simulation_mode` must be `"stochastic"`, `"historical_bootstrap"`, or `"historical_rolling"`.
+- In historical modes, `historical_df` must be non-empty, contain `sp500_tr_return`, `cpi_index`, and `treasury_10yr_yield`, have no nulls/`NaN`/`Inf`, and have all values $> -1.0$.
+- In `"historical_rolling"` mode, `historical_df` must also contain `"date"` and have `height >= simulation_duration_months`.
 - Violations raise `ValueError` immediately.
 
 #### Empirical Historical Regime Helper
-`compute_historical_regime_stats(historical_df: pl.DataFrame, equity_weight: float = 0.60) -> tuple[float, float, float]` computes empirical annualized portfolio return, annualized volatility, and annualized inflation from `historical_df` so `historical_bootstrap` mode feeds real macroeconomic parameters to `classify_scenario` and the LLM payload.
+`compute_historical_regime_stats(historical_df: pl.DataFrame, equity_weight: float = 0.60) -> tuple[float, float, float]` computes empirical annualized portfolio return, annualized volatility, and annualized inflation from `historical_df` so historical modes feed real macroeconomic parameters to `classify_scenario` and the LLM payload.
 
 #### Output Metrics (`SimulationResults` dataclass)
 ```python
@@ -113,6 +117,10 @@ class SimulationResults:
     percentile_90th_ending_balance: float       # Real-dollar best 10% outcome
     average_failure_month: float                # Average first month at which balance hit 0 (failed paths only; 0.0 if none)
     monthly_paths: dict[str, list[float]]       # First <=100 paths + "month" index for UI rendering
+    monthly_percentiles: dict[str, list[float]] = field(default_factory=dict)  # month, p10, p25, p50, p75, p90 across all paths
+    worst_cohort_start_date: str | None = None  # Populated in historical_rolling mode
+    best_cohort_start_date: str | None = None   # Populated in historical_rolling mode
+    num_evaluated_paths: int = 0                # Actual number of simulated/historical paths evaluated
 ```
 
 #### Simulation Engine Algorithm (Real-Return Deflation)
@@ -128,15 +136,29 @@ All withdrawals and resulting portfolio balances are expressed in **today's real
      $$Z_t \sim \mathcal{N}(\mu_{\text{monthly}}, \sigma_{\text{monthly}}^2), \quad R_{\text{nom}, t} = e^{Z_t} - 1$$
      $$\pi_t = (1 + \pi_{\text{annual}})^{1/12} - 1$$
      *(Ensures the expected annual compound factor $E[\prod_{t=1}^{12}(1 + R_{\text{nom}, t})] = 1 + \mu_{\text{annual}}$.)*
-   - In `historical_bootstrap` mode:
-     Row index $k$ is sampled randomly with replacement from `historical_df`:
+   - In `historical_bootstrap` mode (Circular Block Bootstrap):
+     Paired monthly real returns are sampled in contiguous blocks of length $B = \text{bootstrap\_block\_size\_months}$ (wrapping modulo $H$, where $H$ is the number of historical rows) and concatenated to length $M$, preserving multi-month market regimes and inflation waves ($B = 1$ recovers i.i.d. single-month sampling):
      $$y_{\text{monthly}, k} = (1 + y_{\text{10yr}, k})^{1/12} - 1$$
-     $$R_{\text{nom}, t} = w_e \cdot r_{\text{sp500}, k} + (1 - w_e) \cdot y_{\text{monthly}, k}, \quad \pi_t = \text{cpi\_index}_k$$
+     $$R_{\text{nom}, k} = w_e \cdot r_{\text{sp500}, k} + (1 - w_e) \cdot y_{\text{monthly}, k}, \quad \pi_k = \text{cpi\_index}_k$$
+   - In `historical_rolling` mode (Rolling Historical Cohorts):
+     Evaluates all $K = H - M + 1$ actual contiguous historical cohorts of length $M$ months in `historical_df`, recording `worst_cohort_start_date` and `best_cohort_start_date`.
 3. **Real Monthly Return ($R_{\text{real}, t}$)**:
    $$R_{\text{real}, t} = \frac{1 + R_{\text{nom}, t}}{1 + \pi_t} - 1$$
 4. **Monthly Balance ($S_t$, in real dollars)**:
    $$S_t = \max\bigl(0, (S_{t-1} - W_t) \times (1 + R_{\text{real}, t})\bigr)$$
    *Note: Withdrawals occur at the start of the month, and real growth applies to the remaining balance. NumPy return arrays must be passed directly into Polars without Python `.tolist()` boxing.*
+
+### 2.3. Safe Bridge Withdrawal Solver Contract (`src/mest/core/solver.py`)
+```python
+@dataclass(frozen=True)
+class SolverResult:
+    max_bridge_monthly_withdrawal: float
+    achieved_success_probability: float
+    target_success_probability: float
+    iterations: int
+    feasible: bool
+```
+`solve_safe_bridge_withdrawal(config, target_success=0.90, historical_df=None, tolerance=50.0, max_iterations=20) -> SolverResult` performs deterministic binary search over `bridge_monthly_withdrawal` in `[0.0, upper_bound]` (holding `seed` and all other parameters constant) to find the maximum monthly bridge withdrawal achieving `success_probability >= target_success`. If even `$0` bridge withdrawal fails to achieve `target_success`, `feasible=False` and `max_bridge_monthly_withdrawal=0.0`.
 
 ---
 
@@ -170,35 +192,40 @@ def classify_scenario(mean_return: float, volatility: float, inflation: float) -
    - System prompts LLM to output step-by-step mathematical and financial deductions inside a `<thought>` block.
 3. **Self-Reflection (SR)**:
    - LLM reviews its `<thought>` block for economic fallacies, contradictions, or arithmetic errors, outputting corrections in a `<reflection>` block.
-4. **Chunk-Invariant Streaming XML Parser & Resource Safety**:
+4. **Chunk-Invariant Streaming XML Parser, `/api/chat`, & Local What-If Tool Calling**:
    - `parse_tokens` must loop over the buffer selecting the **earliest-occurring** tag (`<thought>`, `</thought>`, `<reflection>`, `</reflection>`, `<response>`, `</response>`) and drain all remaining tags at EOF so output is invariant to arbitrary chunk boundaries and raw tags never leak.
-   - `stream_cot_sr` must wrap `requests.post(..., stream=True)` in a `with` context manager, handle mid-stream `requests.RequestException` gracefully by yielding a response error message, log malformed JSON lines via `loguru`, and stream Ollama's native `"thinking"` JSON field (used by reasoning models like `gemma4` / `inkling-2-mini`) directly into `"thought"` chunks alongside XML-parsed `"response"` tokens.
-   - `generate_analysis_stream` accepts optional `chat_history: list[dict[str, str]] | None = None` so conversational follow-ups include prior RAM-only chat turns (including any saved baseline analysis).
+   - `stream_cot_sr` uses Ollama's structured `/api/chat` endpoint (`messages=[system, *chat_history, user]`), wraps `requests.post(..., stream=True)` in a `with` context manager, handles mid-stream `requests.RequestException` gracefully, logs malformed JSON lines via `loguru`, and streams Ollama's native `"thinking"` JSON field (`chunk["message"]["thinking"]` or `chunk["thinking"]`) directly into `"thought"` chunks alongside XML-parsed `"content"`/`"response"` tokens.
+   - **What-If Tool Calling (`simulate_what_if`)**: When `base_config` is provided to `generate_analysis_stream(..., base_config=..., historical_df=...)`, Ollama is offered the `simulate_what_if` tool schema allowing it to override whitelisted scenario parameters and execute `run_simulation()` locally in Polars. Tool results are yielded as `{"type": "tool_result", "content": ...}` chunks and appended as a `role: "tool"` message for the grounded final response. If a local model does not support tools (HTTP 400), the orchestrator transparently retries `/api/chat` without `tools`.
+   - **Chat Model Filtering**: `filter_chat_models(models: list[str]) -> list[str]` removes embedding-only models (`embed`, `bge-`) from the UI model dropdown when chat-capable models are available.
 
 ---
 
 ## 4. UI Layer Specification (Streamlit)
 
-- **Controls**: Starting balance slider, bridge duration slider, bridge withdrawal slider, post-bridge withdrawal slider, simulation mode selector, annual return / volatility / inflation sliders (stochastic), equity weight slider (historical bootstrap, default 60%), simulation duration slider, number of paths, seed, and cached Ollama model selector.
+- **Controls**: Starting balance slider, simulation duration slider, bridge duration slider (clamped to simulation duration), bridge & post-bridge withdrawal sliders, simulation mode selector (`Monte Carlo Stochastic`, `Historical Bootstrap`, `Historical Rolling Cohorts`), annual return / volatility / inflation sliders (stochastic), equity weight slider (historical modes, default 60%), block size slider (`1–60` months, default `12`, bootstrap mode), number of paths, seed, and cached chat-filtered Ollama model selector.
+- **Workbench Features**:
+  - **Chart View Selector**: Default **Percentile Fan Chart (`P10 / P25 / P50 / P75 / P90`)** with toggle to **100 Sample Paths**, plus worst/best cohort callouts in `historical_rolling` mode.
+  - **Safe Bridge Withdrawal Solver**: Target success probability slider + solver button invoking `solve_safe_bridge_withdrawal()` to display the exact maximum safe monthly bridge spend.
+  - **Side-by-Side Scenario Comparison**: RAM-only pinned scenarios (up to 3) rendered in a comparison table with deltas against the current active scenario.
 - **Caching & Paths**:
   - Wrap simulator calls with `@st.cache_data` keyed on `SimulationConfig`.
   - Cache `get_ollama_models()` with `@st.cache_data(ttl=30)` to prevent blocking HTTP calls on every slider drag.
   - Resolve `data/historical_regimes.csv` relative to the repository/package path rather than the process CWD.
 - **Privacy & Rendering**:
   - Strictly zero external network calls (no remote CSS font `@import`s).
-  - Use Polars (not Pandas) for chart path unpivoting and `width="stretch"` on `st.altair_chart`.
-  - Include all active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`) in `stats_payload`.
+  - Use Polars (not Pandas) for chart path unpivoting/percentile aggregation and `width="stretch"` on `st.altair_chart`.
+  - Include all active macro parameters (`mean_return_annual`, `volatility_annual`, `inflation_annual`, `equity_weight`, `bootstrap_block_size_months`, and rolling cohort extremes when applicable) in `stats_payload`.
 - **UI State & Chat**:
-  - Render **Simulation Paths**, **AI Scenario Analyst**, and the **Chat Frame** vertically on the main view (with `st.chat_input` at top level, never hidden inside `st.tabs`) so the chat input stays pinned and immediately accessible while inspecting the chart.
+  - Render **Simulation Visualization**, **Scenario Comparison & Solver**, **AI Scenario Analyst**, and the **Chat Frame** vertically on the main view (with `st.chat_input` at top level, never hidden inside `st.tabs`) so the chat input stays pinned and immediately accessible while inspecting the chart.
   - Persist the latest baseline narrative in `st.session_state` so it remains visible across chat reruns.
-  - Store conversation memory strictly in Streamlit's `st.session_state` (RAM-only) AND pass prior turns into `generate_analysis_stream`.
-  - Render decomposed `sub_question` blocks cleanly with dedicated containers and preserve them in session history.
+  - Store conversation memory strictly in Streamlit's `st.session_state` (RAM-only) AND pass baseline + prior turns + `base_config` into `generate_analysis_stream`.
+  - Render `tool_result` (verified Polars What-If cards) and decomposed `sub_question` blocks cleanly and preserve them in session history.
 
 ---
 
 ## 5. Development Phases
 
-The project is built in five discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
+The project is built in six discrete, incremental phases adhering strictly to SDD/TDD and the Ping-Pong protocol:
 
 ### Phase 1: Data Engine & Simulation Core (TDD)
 - **Goal**: Implement historical data parsing and the Monte Carlo simulation core.
@@ -237,6 +264,15 @@ The project is built in five discrete, incremental phases adhering strictly to S
   - Hardened `dashboard.py` (zero external font imports, CWD-independent data path, cached Ollama model list, Polars `.unpivot()`, `width="stretch"`, full macro payload + `equity_weight` slider, unified main-view layout with top-level pinned `st.chat_input`, persisted baseline analysis forwarded to chat, live reasoning status/fallback, clean sub-question rendering) + `tests/test_ui.py` (`AppTest`).
   - Hardened `scripts/download_historical_data.py` (`https://`, drop unused `E`, safe date parsing) + `tests/test_scripts.py`.
   - Clean `pyproject.toml` dependencies, dev group, `ruff`/`mypy` configs, upgraded `uv.lock` passing `pip-audit`, and updated documentation links.
+
+### Phase 6: Pro Analytics Workbench & Quantitative AI Co-Pilot (SDD/TDD)
+- **Goal**: Upgrade MEST toward Boldin-grade decision analytics with historical sequence fidelity, quantitative solving/comparison tools, and tool-calling local AI verification.
+- **Deliverables**:
+  - Circular **Block Bootstrap** (`bootstrap_block_size_months`, default `12`), **Rolling Historical Cohorts** (`historical_rolling` with worst/best cohort start dates), and Polars `monthly_percentiles` (`p10/p25/p50/p75/p90`) in `src/mest/core/simulator.py`.
+  - Binary-search **Safe Bridge Withdrawal Solver** (`solve_safe_bridge_withdrawal`) in `src/mest/core/solver.py`.
+  - Structured Ollama **`/api/chat`** streaming, local **`simulate_what_if` tool calling** (with graceful fallback for non-tool models), and **`filter_chat_models()`** in `src/mest/llm/orchestrator.py`.
+  - Upgraded Streamlit workbench in `src/mest/ui/dashboard.py`: Percentile Fan Chart + Sample Paths toggle, Rolling Cohorts mode & extremes callout, Safe Withdrawal Solver panel, Side-by-Side Scenario Comparison (RAM-only), and verified Polars What-If cards in chat.
+  - Full TDD coverage across `test_core.py`, `test_llm.py`, `test_ui.py`, and `test_integration.py` with `ruff`, `mypy --strict`, and `bandit` green.
 
 ---
 

@@ -7,8 +7,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from mest.core.simulator import SimulationConfig
 from mest.llm.classifier import classify_scenario
-from mest.llm.orchestrator import decompose_query, generate_analysis_stream, parse_tokens
+from mest.llm.orchestrator import (
+    decompose_query,
+    filter_chat_models,
+    generate_analysis_stream,
+    parse_tokens,
+    run_what_if_simulation,
+)
 
 
 def test_classify_scenario_stagflation() -> None:
@@ -311,9 +318,11 @@ def test_generate_analysis_stream_forwards_chat_history() -> None:
         )
 
     assert "Updated answer." in "".join(c["content"] for c in chunks if c["type"] == "response")
-    sent_prompt = mock_post.call_args.kwargs["json"]["prompt"]
-    assert "Is a 5-year bridge safe?" in sent_prompt
-    assert "It has an 85% success rate." in sent_prompt
+    sent_json = mock_post.call_args.kwargs["json"]
+    assert "messages" in sent_json
+    joined_msgs = " ".join(str(m.get("content", "")) for m in sent_json["messages"])
+    assert "Is a 5-year bridge safe?" in joined_msgs
+    assert "It has an 85% success rate." in joined_msgs
 
 
 def test_stream_cot_sr_streams_ollama_native_thinking_field() -> None:
@@ -337,3 +346,184 @@ def test_stream_cot_sr_streams_ollama_native_thinking_field() -> None:
     assert thought == "Native step 1. Native step 2."
     assert reflection == "Checked."
     assert response == "Final answer."
+
+
+def test_filter_chat_models_excludes_embedding_models() -> None:
+    """Verifies filter_chat_models hides embedding-only models unless no chat models exist."""
+    models = [
+        "gemma4:e4b",
+        "bge-m3:latest",
+        "qwen3-embedding:4b",
+        "nomic-embed-text:latest",
+        "llama3:latest",
+    ]
+    assert filter_chat_models(models) == ["gemma4:e4b", "llama3:latest"]
+    # Fallback to original list if all models are embedding-only
+    only_embed = ["bge-m3:latest", "qwen3-embedding:4b"]
+    assert filter_chat_models(only_embed) == only_embed
+
+
+def test_run_what_if_simulation_computes_exact_deltas() -> None:
+    """Verifies local Polars What-If tool computes exact deltas and rejects bad overrides safely."""
+    base_cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=8_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=240,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.14,
+        inflation_annual=0.03,
+        num_paths=500,
+        seed=42,
+    )
+    res = run_what_if_simulation(base_cfg, {"bridge_monthly_withdrawal": 4_000.0})
+    assert "error" not in res
+    assert res["what_if_success_probability"] >= res["baseline_success_probability"]
+    assert res["delta_median_ending_balance"] > 0.0
+
+    bad = run_what_if_simulation(base_cfg, {"starting_principal": -500.0})
+    assert "error" in bad
+
+
+def test_generate_analysis_stream_executes_what_if_tool_call() -> None:
+    """Verifies /api/chat executes simulate_what_if tool_calls locally and grounds final reply."""
+    base_cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=8_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.14,
+        inflation_annual=0.03,
+        num_paths=200,
+        seed=42,
+    )
+    calls: list[dict[str, object]] = []
+
+    def chat_side_effect(url: str, **kwargs: object) -> MagicMock:
+        payload = kwargs.get("json", {})
+        assert isinstance(payload, dict)
+        calls.append({"url": url, "json": payload})
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        if len(calls) == 1:
+            # Model requests simulate_what_if tool call
+            resp.iter_lines.return_value = [
+                json.dumps(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "simulate_what_if",
+                                        "arguments": {"bridge_monthly_withdrawal": 5000},
+                                    }
+                                }
+                            ],
+                        },
+                        "done": True,
+                    }
+                ).encode("utf-8")
+            ]
+        else:
+            # Second call receives role: tool result and streams grounded CoT/SR/Response
+            resp.iter_lines.return_value = [
+                json.dumps(
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "thinking": "Comparing tool output.",
+                            "content": "<reflection>Numbers match Polars.</reflection>"
+                            "<response>Cutting bridge spend to $5,000 improves survival.</response>",
+                        },
+                        "done": True,
+                    }
+                ).encode("utf-8")
+            ]
+        return resp
+
+    with patch("requests.post", side_effect=chat_side_effect):
+        chunks = list(
+            generate_analysis_stream(
+                prompt="What if I cut bridge spending to $5,000?",
+                stats={"success_probability": 0.8},
+                model="gemma4:e4b",
+                base_config=base_cfg,
+            )
+        )
+
+    assert len(calls) == 2
+    assert str(calls[0]["url"]).endswith("/api/chat")
+    assert any(c["type"] == "tool_result" for c in chunks)
+    assert "Cutting bridge spend to $5,000" in "".join(
+        c["content"] for c in chunks if c["type"] == "response"
+    )
+    second_payload = calls[1]["json"]
+    assert isinstance(second_payload, dict)
+    assert any(m.get("role") == "tool" for m in second_payload["messages"])
+
+
+def test_generate_analysis_stream_falls_back_when_model_lacks_tool_support() -> None:
+    """Verifies HTTP 400 tool-unsupported response retries /api/chat without tools."""
+    base_cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=6_000.0,
+        post_bridge_monthly_withdrawal=4_000.0,
+        simulation_duration_months=120,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.03,
+        num_paths=100,
+        seed=42,
+    )
+    call_payloads: list[dict[str, object]] = []
+
+    def fallback_side_effect(url: str, **kwargs: object) -> MagicMock:
+        payload = kwargs.get("json", {})
+        assert isinstance(payload, dict)
+        call_payloads.append(payload)
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        if "tools" in payload:
+            http_err = requests.exceptions.HTTPError("400 Bad Request: does not support tools")
+            err_resp = MagicMock(status_code=400)
+            http_err.response = err_resp
+            resp.raise_for_status.side_effect = http_err
+            return resp
+        resp.iter_lines.return_value = [
+            json.dumps(
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "<response>Fallback chat works.</response>",
+                    },
+                    "done": True,
+                }
+            ).encode("utf-8")
+        ]
+        return resp
+
+    with patch("requests.post", side_effect=fallback_side_effect):
+        chunks = list(
+            generate_analysis_stream(
+                prompt="Summarize my plan.",
+                stats={"success_probability": 0.9},
+                model="legacy-model",
+                base_config=base_cfg,
+            )
+        )
+
+    assert len(call_payloads) == 2
+    assert "tools" in call_payloads[0]
+    assert "tools" not in call_payloads[1]
+    assert "Fallback chat works." in "".join(
+        c["content"] for c in chunks if c["type"] == "response"
+    )

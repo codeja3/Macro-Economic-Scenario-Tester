@@ -15,6 +15,7 @@ from mest.core.simulator import (
     compute_historical_regime_stats,
     run_simulation,
 )
+from mest.core.solver import SolverResult, solve_safe_bridge_withdrawal
 
 
 def test_load_historical_data_success(temp_csv_files: dict[str, Path]) -> None:
@@ -694,3 +695,204 @@ def test_offline_dns_resolution_is_blocked() -> None:
     """Verifies the offline test fixture blocks both sockets and DNS lookups."""
     with pytest.raises(RuntimeError, match="blocked"):
         socket.getaddrinfo("example.com", 80)
+
+
+def test_simulation_block_bootstrap_validation_and_behavior() -> None:
+    """Verifies bootstrap_block_size_months bounds and circular block sampling."""
+    for bad_block in (0, -6, 61):
+        with pytest.raises(ValueError, match="block"):
+            SimulationConfig(
+                starting_principal=100_000.0,
+                bridge_duration_months=12,
+                bridge_monthly_withdrawal=500.0,
+                post_bridge_monthly_withdrawal=500.0,
+                simulation_duration_months=60,
+                simulation_mode="historical_bootstrap",
+                mean_return_annual=0.0,
+                volatility_annual=0.0,
+                inflation_annual=0.0,
+                num_paths=50,
+                bootstrap_block_size_months=bad_block,
+            )
+
+    hist = pl.DataFrame(
+        {
+            "date": [f"2000-{(i % 12) + 1:02d}-01" for i in range(24)],
+            "sp500_tr_return": [0.02 if i < 12 else -0.01 for i in range(24)],
+            "cpi_index": [0.002] * 24,
+            "treasury_10yr_yield": [0.04] * 24,
+        }
+    )
+    cfg = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=500.0,
+        post_bridge_monthly_withdrawal=500.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_bootstrap",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=200,
+        seed=42,
+        bootstrap_block_size_months=12,
+    )
+    res = run_simulation(cfg, historical_df=hist)
+    assert res.num_evaluated_paths == 200
+    assert res.worst_cohort_start_date is None
+    assert res.best_cohort_start_date is None
+    assert 0.0 <= res.success_probability <= 1.0
+
+
+def test_simulation_historical_rolling_cohorts_and_extremes() -> None:
+    """Verifies historical_rolling evaluates all K = H - M + 1 cohorts and identifies extremes."""
+    # Construct 72 months of synthetic data (60-month horizon -> 13 rolling cohorts):
+    # First 12 months are a steep crash (-3%/mo), remaining 60 months are a steady boom (+2%/mo).
+    # Therefore cohort starting at index 0 ("2000-01-01") must be the worst,
+    # and cohort starting at index 12 ("2001-01-01") must be the best.
+    dates = [f"{2000 + i // 12}-{(i % 12) + 1:02d}-01" for i in range(72)]
+    returns = [-0.03] * 12 + [0.02] * 60
+    hist = pl.DataFrame(
+        {
+            "date": dates,
+            "sp500_tr_return": returns,
+            "cpi_index": [0.0] * 72,
+            "treasury_10yr_yield": [0.0] * 72,
+        }
+    )
+
+    cfg = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=1_000.0,
+        post_bridge_monthly_withdrawal=500.0,
+        simulation_duration_months=60,
+        simulation_mode="historical_rolling",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        equity_weight=1.0,
+    )
+    res = run_simulation(cfg, historical_df=hist)
+    assert res.num_evaluated_paths == 13
+    assert res.worst_cohort_start_date == "2000-01-01"
+    assert res.best_cohort_start_date == "2001-01-01"
+
+    # Too-short historical_df must fail fast
+    with pytest.raises(ValueError, match="at least"):
+        run_simulation(cfg, historical_df=hist.head(30))
+
+
+def test_simulation_monthly_percentiles_invariants() -> None:
+    """Verifies Polars monthly_percentiles (p10..p90) match ending stats and remain ordered."""
+    cfg = SimulationConfig(
+        starting_principal=500_000.0,
+        bridge_duration_months=24,
+        bridge_monthly_withdrawal=3_000.0,
+        post_bridge_monthly_withdrawal=2_000.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.15,
+        inflation_annual=0.03,
+        num_paths=500,
+        seed=42,
+    )
+    res = run_simulation(cfg)
+    pct = res.monthly_percentiles
+    assert set(pct.keys()) == {"month", "p10", "p25", "p50", "p75", "p90"}
+    assert len(pct["month"]) == 61
+    assert pct["p50"][0] == pytest.approx(500_000.0)
+    assert pct["p10"][-1] == pytest.approx(res.percentile_10th_ending_balance)
+    assert pct["p50"][-1] == pytest.approx(res.median_ending_balance)
+    assert pct["p90"][-1] == pytest.approx(res.percentile_90th_ending_balance)
+    for t in range(61):
+        assert pct["p10"][t] <= pct["p25"][t] + 1e-6
+        assert pct["p25"][t] <= pct["p50"][t] + 1e-6
+        assert pct["p50"][t] <= pct["p75"][t] + 1e-6
+        assert pct["p75"][t] <= pct["p90"][t] + 1e-6
+
+
+def test_solver_exact_deterministic_safe_bridge_withdrawal() -> None:
+    """Verifies binary-search solver finds exact safe bridge spend under zero-vol math."""
+    cfg = SimulationConfig(
+        starting_principal=120_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=5_000.0,
+        post_bridge_monthly_withdrawal=0.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.0,
+        volatility_annual=0.0,
+        inflation_annual=0.0,
+        num_paths=50,
+        seed=42,
+    )
+    res = solve_safe_bridge_withdrawal(cfg, target_success=1.0, tolerance=25.0)
+    assert isinstance(res, SolverResult)
+    assert res.feasible is True
+    assert res.achieved_success_probability == 1.0
+    assert 9_950.0 <= res.max_bridge_monthly_withdrawal < 10_000.0
+
+
+def test_solver_stochastic_and_infeasible_and_validation() -> None:
+    """Verifies solver on stochastic scenario, infeasible case, and invalid inputs."""
+    cfg = SimulationConfig(
+        starting_principal=1_000_000.0,
+        bridge_duration_months=60,
+        bridge_monthly_withdrawal=8_000.0,
+        post_bridge_monthly_withdrawal=3_000.0,
+        simulation_duration_months=240,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.03,
+        num_paths=500,
+        seed=42,
+    )
+    res = solve_safe_bridge_withdrawal(cfg, target_success=0.90, tolerance=100.0)
+    assert res.feasible is True
+    assert res.achieved_success_probability >= 0.90
+    assert res.max_bridge_monthly_withdrawal > 0.0
+
+    # Infeasible when post-bridge alone depletes portfolio
+    infeasible_cfg = SimulationConfig(
+        starting_principal=100_000.0,
+        bridge_duration_months=12,
+        bridge_monthly_withdrawal=5_000.0,
+        post_bridge_monthly_withdrawal=50_000.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.03,
+        num_paths=100,
+        seed=42,
+    )
+    inf_res = solve_safe_bridge_withdrawal(infeasible_cfg, target_success=0.90)
+    assert inf_res.feasible is False
+    assert inf_res.max_bridge_monthly_withdrawal == 0.0
+
+    # Invalid solver arguments
+    for bad_target in (0.0, -0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError):
+            solve_safe_bridge_withdrawal(cfg, target_success=bad_target)
+    with pytest.raises(ValueError):
+        solve_safe_bridge_withdrawal(cfg, tolerance=0.0)
+    with pytest.raises(ValueError):
+        solve_safe_bridge_withdrawal(cfg, max_iterations=0)
+
+    zero_bridge_cfg = SimulationConfig(
+        starting_principal=500_000.0,
+        bridge_duration_months=0,
+        bridge_monthly_withdrawal=0.0,
+        post_bridge_monthly_withdrawal=2_000.0,
+        simulation_duration_months=60,
+        simulation_mode="stochastic",
+        mean_return_annual=0.07,
+        volatility_annual=0.12,
+        inflation_annual=0.03,
+        num_paths=100,
+    )
+    with pytest.raises(ValueError, match="bridge_duration_months"):
+        solve_safe_bridge_withdrawal(zero_bridge_cfg)
