@@ -66,6 +66,7 @@ def test_dashboard_bootstrap_mode_equity_slider_and_macro_payload() -> None:
         stats: dict[str, Any],
         model: str = "llama3",
         chat_history: list[dict[str, str]] | None = None,
+        **kwargs: Any,
     ) -> Generator[dict[str, str], None, None]:
         captured.append({"prompt": prompt, "stats": stats, "model": model, "history": chat_history})
         yield {"type": "thought", "content": "Thinking."}
@@ -85,7 +86,8 @@ def test_dashboard_bootstrap_mode_equity_slider_and_macro_payload() -> None:
         assert any("equity" in lbl.lower() for lbl in slider_labels)
 
         # Trigger baseline analysis button
-        at.button[0].click().run()
+        run_btn = next(b for b in at.button if "analysis" in b.label.lower())
+        run_btn.click().run()
 
     assert len(captured) == 1
     stats = captured[0]["stats"]
@@ -107,6 +109,7 @@ def test_dashboard_chat_forwards_ram_history_and_handles_subquestions() -> None:
         stats: dict[str, Any],
         model: str = "llama3",
         chat_history: list[dict[str, str]] | None = None,
+        **kwargs: Any,
     ) -> Generator[dict[str, str], None, None]:
         captured_histories.append(list(chat_history) if chat_history is not None else None)
         yield {"type": "sub_question", "content": "Sub-Q 1?"}
@@ -156,6 +159,7 @@ def test_dashboard_chat_input_is_top_level_and_baseline_persists() -> None:
         stats: dict[str, Any],
         model: str = "llama3",
         chat_history: list[dict[str, str]] | None = None,
+        **kwargs: Any,
     ) -> Generator[dict[str, str], None, None]:
         yield {"type": "thought", "content": "Thought."}
         yield {"type": "reflection", "content": "Reflection."}
@@ -173,7 +177,8 @@ def test_dashboard_chat_input_is_top_level_and_baseline_persists() -> None:
         # Chat input must exist on initial view with zero tab clicks
         assert len(at.chat_input) == 1
         # Run baseline analysis, then ask a chat question — baseline must still persist
-        at.button[0].click().run()
+        run_btn = next(b for b in at.button if "analysis" in b.label.lower())
+        run_btn.click().run()
         assert "baseline_analysis" in at.session_state
         at.chat_input[0].set_value("Why does it fail?").run()
         assert "baseline_analysis" in at.session_state
@@ -190,6 +195,7 @@ def test_dashboard_chat_receives_baseline_context_and_never_blank() -> None:
         stats: dict[str, Any],
         model: str = "llama3",
         chat_history: list[dict[str, str]] | None = None,
+        **kwargs: Any,
     ) -> Generator[dict[str, str], None, None]:
         nonlocal call_count
         call_count += 1
@@ -206,7 +212,8 @@ def test_dashboard_chat_receives_baseline_context_and_never_blank() -> None:
     ):
         at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
         at.run()
-        at.button[0].click().run()
+        run_btn = next(b for b in at.button if "analysis" in b.label.lower())
+        run_btn.click().run()
         at.chat_input[0].set_value("How can I reduce that bridge risk?").run()
 
     assert len(at.exception) == 0
@@ -217,3 +224,81 @@ def test_dashboard_chat_receives_baseline_context_and_never_blank() -> None:
     assistant_msgs = [m for m in at.session_state["messages"] if m["role"] == "assistant"]
     assert len(assistant_msgs) == 1
     assert assistant_msgs[0]["content"].strip() != ""
+
+
+def test_dashboard_filters_embedding_models_in_sidebar() -> None:
+    """Verifies embedding-only Ollama models are excluded from the sidebar dropdown."""
+    tags = _mock_ollama_tags(["gemma4:e4b", "bge-m3:latest", "qwen3-embedding:4b"])
+    with patch("requests.get", return_value=tags):
+        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
+        at.run()
+    assert len(at.exception) == 0
+    model_box = next(s for s in at.sidebar.selectbox if s.label == "AI Analyst Model")
+    assert model_box.options == ["gemma4:e4b"]
+
+
+def test_dashboard_rolling_cohorts_and_block_size_and_chart_toggle() -> None:
+    """Verifies rolling cohorts mode, bootstrap block size slider, and chart view toggle."""
+    with patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])):
+        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
+        at.run()
+        # Switch to historical_bootstrap -> block size slider visible
+        at.sidebar.selectbox[0].select("historical_bootstrap").run()
+        assert len(at.exception) == 0
+        assert any("block" in s.label.lower() for s in at.sidebar.slider)
+
+        # Switch to historical_rolling -> worst/best cohort dates displayed
+        at.sidebar.selectbox[0].select("historical_rolling").run()
+        assert len(at.exception) == 0
+        info_and_caption = " ".join(
+            [i.value for i in at.info] + [c.value for c in at.caption] + [m.value for m in at.markdown]
+        )
+        assert "worst" in info_and_caption.lower()
+        assert "best" in info_and_caption.lower()
+
+        # Toggle chart view between Percentile Fan Chart and 100 Sample Paths
+        assert len(at.radio) >= 1
+        at.radio[0].set_value("100 Sample Paths").run()
+        assert len(at.exception) == 0
+
+
+def test_dashboard_solver_and_scenario_comparison_and_tool_result() -> None:
+    """Verifies Safe Withdrawal Solver, Scenario Pinning/Comparison, and What-If tool cards."""
+    seen_base_configs: list[object] = []
+
+    def fake_stream(
+        prompt: str,
+        stats: dict[str, Any],
+        model: str = "llama3",
+        chat_history: list[dict[str, str]] | None = None,
+        **kwargs: Any,
+    ) -> Generator[dict[str, str], None, None]:
+        seen_base_configs.append(kwargs.get("base_config"))
+        yield {"type": "tool_result", "content": "Verified Polars What-If: Success **92.0%** (+10.0 pp)"}
+        yield {"type": "response", "content": "Based on Polars, cutting spend raises survival to 92%."}
+
+    with (
+        patch("requests.get", return_value=_mock_ollama_tags(["gemma4:e4b"])),
+        patch("mest.llm.orchestrator.generate_analysis_stream", side_effect=fake_stream),
+    ):
+        at = AppTest.from_file(str(DASHBOARD_PATH), default_timeout=20)
+        at.run()
+
+        # Pin current scenario
+        pin_btn = next(b for b in at.button if "pin" in b.label.lower())
+        pin_btn.click().run()
+        assert len(at.exception) == 0
+        assert len(at.session_state["saved_scenarios"]) == 1
+
+        # Run Safe Bridge Withdrawal Solver
+        solve_btn = next(b for b in at.button if "solve" in b.label.lower())
+        solve_btn.click().run()
+        assert len(at.exception) == 0
+        assert "solver_result" in at.session_state
+
+        # Chat What-If forwards base_config and renders tool_result
+        at.chat_input[0].set_value("What if I reduce bridge spend?").run()
+        assert len(at.exception) == 0
+        assert seen_base_configs and seen_base_configs[-1] is not None
+        assistant_msgs = [m for m in at.session_state["messages"] if m["role"] == "assistant"]
+        assert "Verified Polars What-If" in assistant_msgs[-1]["content"]
