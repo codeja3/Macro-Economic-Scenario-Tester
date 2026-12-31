@@ -25,15 +25,16 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - **Dynamic Spending Guardrails:** Optional Guyton–Klinger bear-market drawdown spending cuts on discretionary withdrawals with live `Avg Spending Cut %` and trigger-rate metrics.
    - **Named Historical Crisis Overlays:** One-click overlay of **1929 Depression**, **1966 Stagflation**, **1973 Oil Shock**, **2000 Dot-Com**, and **2008 Financial Crisis** replayed against your exact plan directly on the Percentile Fan Chart.
    - **Opt-In Local Plan JSON:** Export or import complete plans (`.json`) via the header bar while keeping active session state strictly in RAM.
-4. **Decision Workbench:**
-   - **Percentile Fan Chart (`P10-P90` / `P25-P75` / Median)** with one-click toggle to **100 Sample Paths**.
-   - **Safe Monthly Spending Solver:** Binary search over Polars (honoring active cash flows and guardrails) to find the exact maximum baseline monthly spending meeting a target success rate (e.g., 90%).
-   - **Side-by-Side Scenario Comparison:** Pin up to 3 plans in RAM to compare survival rates and ending balances with exact deltas.
-5. **Quantitative AI Scenario Analyst:**
+4. **Stress Lab, Ledger & Decision Workbench:**
+   - **Multi-Tab Workspace:** Clean 4-tab navigation (**Overview & Trajectory**, **Cash Flows & Guardrails**, **Stress Lab & Ledger**, **AI Co-Pilot**) below a persistent live 5-KPI summary strip.
+   - **Sensitivity Tornado Chart:** One-click shared-seed ±1-step Polars sweep ranking which assumption (Spending, Principal, Fees, Horizon, Return/Inflation/Volatility, or Equity Allocation) moves survival odds the most.
+   - **Year-by-Year Cash-Flow Ledger:** Auditable annual table (Start/End P50, P10, P90 balances, planned base spending, scheduled incomes/expenses, net withdrawals) with one-click local `.csv` export.
+   - **Safe Monthly Spending Solver & Side-by-Side Scenario Comparison:** Binary search over Polars (honoring active cash flows, fees, and guardrails) plus up to 3 RAM-pinned plans with exact deltas.
+5. **Quantitative AI Co-Pilot:**
    - Uses local LLMs (like `gemma4:e4b` or `llama3`) via native async `httpx` streaming against Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
-   - Supports **local Polars `simulate_what_if` tool calling** (with automatic fallback for non-tool models) so What-If questions return verified simulation deltas directly inside the chat.
-   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat and a persistent pinned footer input bar.
-6. **Interactive Data Visualization:** Pure-Python **Plotly** (`ui.plotly`) **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) with historical crisis overlays and batched **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with smooth zoom, pan, and hover tooltips — zero external font/CDN requests.
+   - Supports **three verified local Polars tools** (`simulate_what_if`, `solve_safe_monthly_withdrawal`, and `run_sensitivity_scan`, with automatic fallback for non-tool models) so What-If, safe-spend, and risk-driver questions return exact Polars numbers directly inside the chat.
+   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat and a persistent bottom chat bar that auto-switches to **AI Co-Pilot**.
+6. **Interactive Data Visualization:** Pure-Python **Plotly** (`ui.plotly`) **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) with historical crisis overlays, **Sensitivity Tornado Charts**, and batched **100 Sample Paths** charts powered purely by Polars with smooth zoom, pan, and hover tooltips — zero external font/CDN requests.
 
 ---
 
@@ -52,10 +53,10 @@ graph TD
 ```
 
 ### Module File References
-* **Frontend UI Shell:** [app.py](src/mest/ui/app.py), [state.py](src/mest/ui/state.py), [charts.py](src/mest/ui/charts.py), and [components/](src/mest/ui/components/) (`sidebar.py`, `metrics.py`, `planning.py`, `workbench.py`, `analyst.py`) manage reactive controls, Plotly charts + crisis overlays, cash flows & guardrails, the solver, scenario comparison, opt-in JSON plan export/import, and live async chat.
-* **Math Engine:** [simulator.py](src/mest/core/simulator.py), [cashflows.py](src/mest/core/cashflows.py), and [crises.py](src/mest/core/crises.py) handle Monte Carlo, circular block bootstrap, rolling cohorts, COLA/nominal cash flows, spending guardrails, named crisis replays, and Polars percentiles.
+* **Frontend UI Shell:** [app.py](src/mest/ui/app.py), [state.py](src/mest/ui/state.py), [charts.py](src/mest/ui/charts.py), and [components/](src/mest/ui/components/) (`sidebar.py`, `metrics.py`, `planning.py`, `diagnostics.py`, `workbench.py`, `analyst.py`) manage the 4-tab workstation, Plotly charts (fan, sample paths, Tornado), cash flows & guardrails, annual ledger CSV export, solver, scenario comparison, opt-in JSON plan export/import, and live async chat.
+* **Math Engine:** [simulator.py](src/mest/core/simulator.py), [cashflows.py](src/mest/core/cashflows.py), [crises.py](src/mest/core/crises.py), and [diagnostics.py](src/mest/core/diagnostics.py) handle Monte Carlo, circular block bootstrap, rolling cohorts, COLA/nominal cash flows, spending guardrails, named crisis replays, Tornado sensitivity scans, annual cash-flow ledgers, and Polars percentiles.
 * **Withdrawal Solver:** [solver.py](src/mest/core/solver.py) runs binary-search safe monthly spending solving.
-* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages native async `httpx` `/api/chat`, local `simulate_what_if` tool calling, XML/thinking streaming, and model filtering.
+* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages native async `httpx` `/api/chat`, local Polars tool calling (`simulate_what_if`, `solve_safe_monthly_withdrawal`, `run_sensitivity_scan`), XML/thinking streaming, and model filtering.
 * **Scenario Classifier:** [classifier.py](src/mest/llm/classifier.py) deterministically classifies economic regimes.
 
 ---
@@ -88,7 +89,7 @@ Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your browser.
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (95 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, constant-maturity 10-Year Treasury total returns, annual expense-ratio fee drag, COLA/nominal cash flows, dynamic spending guardrails, named historical crisis overlays, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & JSON plan state, scripts, and headless NiceGUI `User` UI flows:
+The project is backed by an offline test suite (101 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, constant-maturity 10-Year Treasury total returns, annual expense-ratio fee drag, COLA/nominal cash flows, dynamic spending guardrails, named historical crisis overlays, Sensitivity Tornado scans & annual ledgers, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & 3-tool Polars execution, pure-Python Plotly figures & JSON plan state, scripts, and headless NiceGUI `User` UI flows:
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts

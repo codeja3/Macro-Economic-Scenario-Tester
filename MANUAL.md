@@ -76,23 +76,25 @@ At the top of the canvas, five metric cards summarize your portfolio's performan
 
 *(In **Historical Rolling Cohorts** mode, a banner directly below the metric cards also displays the total number of historical start dates evaluated along with the exact **Worst** and **Best** cohort start dates.)*
 
-### Portfolio Trajectory, Crisis Overlays & Cash-Flow Planning
-* **Chart View Toggle:** Switch between the default **Percentile Fan Chart** (`P10–P90` outer band, `P25–P75` inner band, solid blue `P50` median, dotted red `P10` downside) and **100 Sample Paths** (blue surviving paths vs. red depleted paths). Scroll to zoom, drag to pan, double-click to reset.
-* **Historical Crisis Overlays:** Click any named crisis pill above the fan chart (**1929 Depression**, **1966 Stagflation**, **1973 Oil Shock**, **2000 Dot-Com**, **2008 Financial Crisis**) to replay your exact plan against that real historical regime and inspect survival/depletion outcome badges below the chart.
-* **Income Streams & Lumpy Events:** Add recurring income streams (Social Security, pensions), recurring expenses (mortgages), or one-time lump sums (`Start Mo == End Mo`) in either **COLA** (inflation-adjusted real dollars) or **Nominal** (fixed dollar) terms via quick presets or the custom form.
-* **Dynamic Spending Guardrails:** Toggle **Enable Bear-Market Guardrails** to automatically trim discretionary base withdrawals whenever your real portfolio balance drops below your chosen drawdown floor, restoring full spending once recovered. Live readouts show **Avg Spending Cut %** and **Triggered On % of paths**.
-* **Save / Load Plan (`.json`):** Use the **Save Plan** and **Load Plan** buttons in the top bar to download or restore a local `.json` snapshot of your full configuration (sliders, cash flows, guardrails, and selected crises) without writing anything to a server or cloud database.
-* **Safe Monthly Spending Solver:** Choose a **Target Success Probability (%)** (default `90%`) and click **Solve Max Safe Monthly Spend** to find the highest sustainable baseline real monthly spending for your current settings (including active cash flows and guardrails).
-* **Side-by-Side Scenario Comparison:** Label and click **Pin Current Scenario** (up to 3 scenarios kept in RAM) to compare survival rates and median ending balances with exact deltas against your active sliders.
+### Workspace Tabs (Below the KPI Strip)
+The main canvas is organized into four clean tabs beneath the live KPI cards:
+1. **Overview & Trajectory:** Portfolio Trajectory chart (default **Percentile Fan Chart** or **100 Sample Paths** toggle), clickable **Historical Crisis Overlays** (**1929 Depression**, **1966 Stagflation**, **1973 Oil Shock**, **2000 Dot-Com**, **2008 Financial Crisis**), **Safe Monthly Spending Solver**, and **Side-by-Side Scenario Comparison** (up to 3 RAM-pinned plans).
+2. **Cash Flows & Guardrails:** **Income Streams & Lumpy Events** (recurring COLA or fixed nominal streams and one-time lump sums) and **Dynamic Spending Guardrails** (drawdown-triggered discretionary spending cuts with live **Avg Spending Cut %** and trigger-rate readouts).
+3. **Stress Lab & Ledger:**
+   * **Sensitivity Tornado:** Click **Run Sensitivity Scan** to perturb Spending, Principal, Fees, Horizon, and Macro/Equity assumptions (±1 step with shared random seed) and rank your single largest risk driver.
+   * **Year-by-Year Cash-Flow Ledger:** Inspect annual beginning/ending balances (`P50` median, `P10` worst 10%, `P90` best 10%) alongside planned base spending and scheduled cash flows, and click **Export CSV** to download `mest-annual-ledger.csv` locally.
+4. **AI Co-Pilot:** Baseline narrative analysis and multi-turn RAM conversation (typing in the persistent bottom chat bar from any tab automatically switches to **AI Co-Pilot**).
+
+* **Save / Load Plan (`.json`):** Use **Save Plan** and **Load Plan** in the top navigation bar to download or restore a local `.json` snapshot of your full configuration (sliders, fee rate, cash flows, guardrails, and selected crises) without writing anything to a server or cloud database.
 
 ---
 
-## 5. Using the AI Scenario Analyst
+## 5. Using the AI Co-Pilot
 
-Directly below the Decision Workbench is the **AI Scenario Analyst** card with an integrated **Conversation** feed and a frosted-glass chat bar pinned at the bottom of the screen.
+Open the **AI Co-Pilot** tab (or type directly into the frosted-glass chat bar pinned at the bottom of the screen from any tab).
 
 > [!NOTE]
-> Choose your model via **AI Analyst Model** under **Advanced Settings** in the left drawer. Embedding-only models (such as `bge-m3` or `qwen3-embedding`) are filtered out automatically. When you ask a "what-if" question in chat, tool-capable models can invoke MEST's local Polars engine (`simulate_what_if`) and display a **Verified Polars What-If** summary directly inside the reply.
+> Choose your model via **AI Analyst Model** under **Advanced Settings** in the left drawer. Embedding-only models (such as `bge-m3` or `qwen3-embedding`) are filtered out automatically. Tool-capable models can invoke three deterministic local Polars tools directly inside chat: `simulate_what_if` (parameter overrides), `solve_safe_monthly_withdrawal` (exact safe spend for a target survival rate), and `run_sensitivity_scan` (ranked Tornado risk drivers).
 
 ### Running the Baseline Analysis
 1. Click the **"Run AI Scenario Analysis"** button in the top-right corner of the AI Scenario Analyst card.
