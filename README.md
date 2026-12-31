@@ -2,7 +2,8 @@
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Streamlit](https://img.shields.io/badge/frontend-Streamlit-FF4B4B.svg)](https://streamlit.io/)
+[![NiceGUI](https://img.shields.io/badge/frontend-NiceGUI-5898d4.svg)](https://nicegui.io/)
+[![Plotly](https://img.shields.io/badge/charts-Plotly-3F4F75.svg)](https://plotly.com/python/)
 [![Polars](https://img.shields.io/badge/engine-Polars-orange.svg)](https://pola.rs/)
 [![Local LLM](https://img.shields.io/badge/LLM-Ollama-000000.svg)](https://ollama.com/)
 
@@ -24,10 +25,10 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - **Safe Bridge Withdrawal Solver:** Binary search over Polars to find the exact maximum monthly bridge spend meeting a target success rate (e.g., 90%).
    - **Side-by-Side Scenario Comparison:** Pin up to 3 plans in RAM to compare survival rates and ending balances with exact deltas.
 4. **Quantitative AI Scenario Analyst:**
-   - Uses local LLMs (like `gemma4:e4b` or `llama3`) via Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
+   - Uses local LLMs (like `gemma4:e4b` or `llama3`) via native async `httpx` streaming against Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
    - Supports **local Polars `simulate_what_if` tool calling** (with automatic fallback for non-tool models) so What-If questions return verified simulation deltas directly inside the chat.
-   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat pinned directly below the workbench.
-5. **Interactive Data Visualization:** Dynamic Altair **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) and **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with zoom, pan, and hover tooltips.
+   - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat and a persistent pinned footer input bar.
+5. **Interactive Data Visualization:** Pure-Python **Plotly** (`ui.plotly`) **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) and batched **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with smooth zoom, pan, and hover tooltips — zero external font/CDN requests.
 
 ---
 
@@ -37,19 +38,19 @@ MEST is designed with a decoupled, three-tier, local-first analytical layout:
 
 ```mermaid
 graph TD
-    UI[Streamlit Frontend App] -->|User Settings & Params| Core[Polars Data Engine & Solver]
+    UI[NiceGUI + Plotly Reactive Frontend] -->|User Settings & Params| Core[Polars Data Engine & Solver]
     Core -->|Simulation Matrices & Percentiles| Stats[Statistical Summary JSON]
-    Stats -->|JSON Payload| Orchestrator[Ollama /api/chat Orchestration]
+    Stats -->|JSON Payload| Orchestrator[Async httpx Ollama /api/chat Orchestration]
     Orchestrator -->|simulate_what_if Tool Calls| Core
-    UI -->|Interactive Prompt & RAM History| Orchestrator
-    Orchestrator -->|Streamed CoT + SR + What-If + Answer| UI
+    UI -->|Interactive Prompt & Per-Client RAM State| Orchestrator
+    Orchestrator -->|Non-Blocking CoT + SR + What-If + Answer| UI
 ```
 
 ### Module File References
-* **Frontend UI:** [dashboard.py](src/mest/ui/dashboard.py) manages the sliders, fan chart, solver, scenario comparison, and chat sessions.
+* **Frontend UI Shell:** [app.py](src/mest/ui/app.py), [state.py](src/mest/ui/state.py), [charts.py](src/mest/ui/charts.py), and [components/](src/mest/ui/components/) (`sidebar.py`, `metrics.py`, `workbench.py`, `analyst.py`) manage reactive controls, Plotly charts, the solver, scenario comparison, and live async chat.
 * **Math Engine:** [simulator.py](src/mest/core/simulator.py) handles Monte Carlo, circular block bootstrap, rolling cohorts, and Polars percentiles.
 * **Withdrawal Solver:** [solver.py](src/mest/core/solver.py) runs binary-search safe bridge withdrawal solving.
-* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages `/api/chat`, local `simulate_what_if` tool calling, XML/thinking streaming, and model filtering.
+* **AI Orchestrator:** [orchestrator.py](src/mest/llm/orchestrator.py) manages native async `httpx` `/api/chat`, local `simulate_what_if` tool calling, XML/thinking streaming, and model filtering.
 * **Scenario Classifier:** [classifier.py](src/mest/llm/classifier.py) deterministically classifies economic regimes.
 
 ---
@@ -61,7 +62,7 @@ graph TD
 - **`uv` Package Manager:** [astral-sh/uv](https://github.com/astral-sh/uv)
 - **Ollama (Optional):** Download from [ollama.com](https://ollama.com) and ensure the service is running. Pull a model of your choice, e.g.:
   ```bash
-  ollama pull gemma4:e2b
+  ollama pull gemma4:e4b
   ```
 
 ### 2. Setup & Installation
@@ -72,17 +73,17 @@ uv sync
 ```
 
 ### 3. Launching the App
-Start the local Streamlit server:
+Start the local NiceGUI server (`127.0.0.1:8501`):
 ```bash
-uv run streamlit run src/mest/ui/dashboard.py
+uv run mest
 ```
-This will automatically launch the dashboard in your default browser at `http://localhost:8501`.
+Then open [http://127.0.0.1:8501](http://127.0.0.1:8501) in your browser.
 
 ---
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (73 tests blocking IPv4/IPv6 sockets and DNS) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked Ollama `/api/chat` & What-If tool calls, scripts, and headless Streamlit `AppTest` UI flows (95% branch coverage):
+The project is backed by an offline test suite (77 tests blocking external IPv4/IPv6 sockets and DNS while permitting local loopback/ASGI test sockets) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked sync & async `httpx` Ollama `/api/chat` & What-If tool calls, pure-Python Plotly figures & RAM state, scripts, and headless NiceGUI `User` UI flows (95–97% core engine branch coverage, 0 `ruff`/`mypy --strict`/`bandit`/`deptry`/`pip-audit` issues):
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts

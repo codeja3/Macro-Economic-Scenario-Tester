@@ -48,3 +48,11 @@ This document lists the step-by-step implementation tasks mapped to the developm
 - [x] **Task 6.3**: Upgrade `src/mest/llm/orchestrator.py` to structured `/api/chat`, local `simulate_what_if` tool calling with non-tool fallback, and `filter_chat_models()`.
 - [x] **Task 6.4**: Upgrade `src/mest/ui/dashboard.py` with Percentile Fan Chart + Sample Paths toggle, Rolling Historical Cohorts mode, Block Size slider, Safe Withdrawal Solver panel, Side-by-Side Scenario Comparison, filtered Ollama models, and verified Polars What-If chat cards + `tests/test_ui.py` coverage.
 - [x] **Task 6.5**: Update `README.md`, `MANUAL.md`, `MEMORY.md` for Phase 6 and verify full test/lint/type/security suite on branch `phase-6-pro-analytics`.
+
+## Phase 7: NiceGUI + Plotly + Async `httpx` Migration (SDD/TDD)
+- [x] **Task 7.1**: Lock Phase 7 contracts in `SPEC.md`, `PRD.md`, `TODO.md`, `MEMORY.md` and add `nicegui`, `plotly`, `httpx`, and `pytest-asyncio` to `pyproject.toml`.
+- [x] **Task 7.2**: Implement `src/mest/ui/state.py` (per-client RAM `AppState`, LRU simulation cache, TTL Ollama cache) and `src/mest/ui/charts.py` (pure-Python Plotly fan & sample-path figures) with TDD tests in `tests/test_ui_state_charts.py`.
+- [x] **Task 7.3**: Add native async `httpx.AsyncClient` streaming (`astream_analysis`, `astream_cot_sr`, `adecompose_query`, `afetch_ollama_models`) to `src/mest/llm/orchestrator.py` with async TDD tests in `tests/test_llm.py`.
+- [x] **Task 7.4**: Implement NiceGUI shell (`src/mest/ui/app.py`), `components/sidebar.py`, and `components/metrics.py` with headless NiceGUI `User` TDD tests.
+- [x] **Task 7.5**: Implement `components/workbench.py` (Solver + Side-by-Side Scenario Comparison) and `components/analyst.py` (Baseline Narrative + async streaming CoT/SR/What-If chat + pinned footer input) with headless `User` TDD tests.
+- [x] **Task 7.6**: Clean cutover — remove legacy `src/mest/ui/dashboard.py`, drop `streamlit` and `altair` from `pyproject.toml`, re-lock `uv.lock`, update `README.md`/`MANUAL.md`, and verify all test, coverage, lint, typing, and security gates on `phase-7-nicegui-migration`.

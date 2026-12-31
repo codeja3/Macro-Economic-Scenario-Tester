@@ -7,13 +7,17 @@ This module implements the cognitive architecture reasoning loop, including:
 4. Chunk-invariant XML & native Ollama `"thinking"` streaming.
 """
 
-from collections.abc import Generator, Iterator
+import asyncio
+from collections.abc import AsyncGenerator, Generator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
 import os
 import re
+import time
 from typing import Any
 
+import httpx
 from loguru import logger
 import polars as pl
 import requests
@@ -562,3 +566,267 @@ def generate_analysis_stream(  # noqa: PLR0913
             base_config=base_config,
             historical_df=historical_df,
         )
+
+
+# ==========================================
+# NATIVE ASYNC OLLAMA CLIENT (httpx)
+# ==========================================
+_MODEL_CACHE: dict[str, Any] = {"models": [], "expires_at": 0.0}
+
+
+def clear_ollama_model_cache() -> None:
+    """Clears the TTL cache for local Ollama model discovery."""
+    _MODEL_CACHE["models"] = []
+    _MODEL_CACHE["expires_at"] = 0.0
+
+
+@asynccontextmanager
+async def _resolve_async_client(
+    client: httpx.AsyncClient | None, timeout: float
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Yields a provided AsyncClient or creates and cleanly closes a scoped one."""
+    if client is not None:
+        yield client
+        return
+    async with httpx.AsyncClient(timeout=timeout) as managed_client:
+        yield managed_client
+
+
+async def afetch_ollama_models(
+    ttl_seconds: float = 30.0,
+    *,
+    force_refresh: bool = False,
+    client: httpx.AsyncClient | None = None,
+) -> list[str]:
+    """Asynchronously fetches and filters chat-capable models from local Ollama.
+
+    Non-empty model lists are cached for `ttl_seconds`; offline failures are
+    never cached so starting Ollama takes effect immediately on refresh.
+    """
+    now = time.monotonic()
+    cached_models: list[str] = _MODEL_CACHE["models"]
+    if not force_refresh and cached_models and now < float(_MODEL_CACHE["expires_at"]):
+        return list(cached_models)
+
+    try:
+        async with _resolve_async_client(client, timeout=2.0) as http:
+            response = await http.get(f"{OLLAMA_BASE_URL}/api/tags")
+            if response.status_code == 200:
+                data = response.json()
+                raw_models = [str(m["name"]) for m in data.get("models", []) if "name" in m]
+                filtered = filter_chat_models(raw_models)
+                if filtered:
+                    _MODEL_CACHE["models"] = filtered
+                    _MODEL_CACHE["expires_at"] = now + ttl_seconds
+                return filtered
+    except (httpx.HTTPError, ValueError, KeyError) as err:
+        logger.warning("Could not fetch local Ollama models asynchronously: {}", err)
+    return []
+
+
+async def adecompose_query(
+    query: str,
+    model: str = "llama3",
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> list[str]:
+    """Asynchronously decomposes a complex query into sub-questions via Ollama."""
+    decomp_prompt = (
+        "You are a financial analysis assistant. Decompose the following complex retirement query "
+        "into a clean list of individual, specific, actionable sub-questions that need to be answered. "
+        "Provide ONLY the numbered list of sub-questions, nothing else. "
+        "Do not write any introductory or concluding text.\n\n"
+        f"Query: {query}"
+    )
+    payload = {"model": model, "prompt": decomp_prompt, "stream": False}
+    try:
+        async with _resolve_async_client(client, timeout=180.0) as http:
+            response = await http.post(f"{OLLAMA_BASE_URL}/api/generate", json=payload)
+            response.raise_for_status()
+            data = response.json()
+            response_text = str(data.get("response", ""))
+    except (httpx.HTTPError, ValueError) as err:
+        logger.warning("Async Ollama query decomposition failed; using original query: {}", err)
+        return [query]
+
+    sub_questions: list[str] = []
+    for raw_line in response_text.splitlines():
+        match = _LIST_ITEM_RE.match(raw_line)
+        if match:
+            cleaned = match.group(1).strip()
+            if cleaned:
+                sub_questions.append(cleaned)
+    return sub_questions if sub_questions else [query]
+
+
+async def _aiter_ollama_chunks(
+    response: httpx.Response,
+) -> AsyncGenerator[dict[str, Any], None]:
+    """Asynchronously decodes NDJSON lines from an Ollama streaming response."""
+    async for line in response.aiter_lines():
+        if not line:
+            continue
+        try:
+            chunk = json.loads(line)
+        except json.JSONDecodeError as parse_err:
+            logger.warning("Skipping malformed async Ollama stream chunk: {}", parse_err)
+            continue
+        if isinstance(chunk, dict):
+            yield chunk
+
+
+async def _aconsume_chat_response(
+    response: httpx.Response,
+    collected_tool_calls: list[dict[str, Any]],
+) -> AsyncGenerator[dict[str, str], None]:
+    """Asynchronously consumes NDJSON lines from an open httpx streaming response."""
+    parser = _XmlStreamParser()
+    try:
+        async for chunk in _aiter_ollama_chunks(response):
+            native_thinking, resp_token, tool_calls = _extract_stream_deltas(chunk)
+            if tool_calls:
+                collected_tool_calls.extend(tool_calls)
+            if native_thinking:
+                yield {"type": "thought", "content": native_thinking}
+            if resp_token:
+                for parsed in parser.feed(resp_token):
+                    yield parsed
+    except httpx.HTTPError as stream_err:
+        logger.error("Async Ollama stream interrupted mid-response: {}", stream_err)
+        for flushed in parser.flush():
+            yield flushed
+        yield {
+            "type": "response",
+            "content": f"\n\n[Stream interrupted due to Ollama connection error: {stream_err}]",
+        }
+        return
+
+    for flushed in parser.flush():
+        yield flushed
+
+
+async def _apost_and_stream_chat(
+    http: httpx.AsyncClient,
+    messages: list[dict[str, Any]],
+    model: str,
+    tools: list[dict[str, Any]] | None,
+    collected_tool_calls: list[dict[str, Any]],
+) -> AsyncGenerator[dict[str, str], None]:
+    """Posts to Ollama `/api/chat` asynchronously and yields parsed chunks."""
+    payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+    if tools:
+        payload["tools"] = tools
+
+    async with http.stream("POST", f"{OLLAMA_BASE_URL}/api/chat", json=payload) as response:
+        response.raise_for_status()
+        async for chunk in _aconsume_chat_response(response, collected_tool_calls):
+            yield chunk
+
+
+async def _astream_with_tool_fallback(  # noqa: PLR0913
+    http: httpx.AsyncClient,
+    messages: list[dict[str, Any]],
+    fallback_messages: list[dict[str, Any]],
+    *,
+    model: str,
+    tools: list[dict[str, Any]] | None,
+    pending_tool_calls: list[dict[str, Any]],
+) -> AsyncGenerator[dict[str, str], None]:
+    """Streams `/api/chat` asynchronously, retrying without tools on HTTP 400."""
+    try:
+        async for item in _apost_and_stream_chat(http, messages, model, tools, pending_tool_calls):
+            yield item
+    except httpx.HTTPStatusError as http_err:
+        if tools is not None and http_err.response.status_code == 400:
+            logger.info(
+                "Model '{}' does not support Ollama tool calling; retrying async without tools.",
+                model,
+            )
+            async for item in _apost_and_stream_chat(http, fallback_messages, model, None, []):
+                yield item
+            return
+        raise
+
+
+async def astream_cot_sr(  # noqa: PLR0913
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    *,
+    chat_history: list[dict[str, str]] | None = None,
+    base_config: SimulationConfig | None = None,
+    historical_df: pl.DataFrame | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> AsyncGenerator[dict[str, str], None]:
+    """Asynchronously streams CoT/SR/What-If/Response chunks via httpx `/api/chat`."""
+    tools = [WHAT_IF_TOOL_SCHEMA] if base_config is not None else None
+    messages = _build_chat_messages(prompt, stats, chat_history, has_tool=tools is not None)
+    fallback_messages = _build_chat_messages(prompt, stats, chat_history, has_tool=False)
+    pending_tool_calls: list[dict[str, Any]] = []
+
+    try:
+        async with _resolve_async_client(client, timeout=180.0) as http:
+            async for item in _astream_with_tool_fallback(
+                http,
+                messages,
+                fallback_messages,
+                model=model,
+                tools=tools,
+                pending_tool_calls=pending_tool_calls,
+            ):
+                yield item
+
+            if pending_tool_calls and base_config is not None:
+                executed = await asyncio.to_thread(
+                    _execute_tool_calls, pending_tool_calls, base_config, historical_df
+                )
+                if executed:
+                    messages.append(
+                        {"role": "assistant", "content": "", "tool_calls": pending_tool_calls}
+                    )
+                    for result_dict, summary_md in executed:
+                        yield {"type": "tool_result", "content": summary_md}
+                        messages.append({"role": "tool", "content": json.dumps(result_dict)})
+                    async for item in _apost_and_stream_chat(http, messages, model, None, []):
+                        yield item
+    except httpx.HTTPError as err:
+        logger.error("Failed to connect to local Ollama instance asynchronously: {}", err)
+        yield {"type": "response", "content": f"Failed to connect to local Ollama instance: {err}"}
+
+
+async def astream_analysis(  # noqa: PLR0913
+    prompt: str,
+    stats: dict[str, Any],
+    model: str = "llama3",
+    *,
+    chat_history: list[dict[str, str]] | None = None,
+    base_config: SimulationConfig | None = None,
+    historical_df: pl.DataFrame | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> AsyncGenerator[dict[str, str], None]:
+    """Async orchestrator entrypoint streaming analysis without blocking the event loop."""
+    if len(prompt.split()) > 50:
+        sub_questions = await adecompose_query(prompt, model=model, client=client)
+        for sq in sub_questions:
+            yield {"type": "sub_question", "content": sq}
+            async for item in astream_cot_sr(
+                sq,
+                stats,
+                model=model,
+                chat_history=chat_history,
+                base_config=base_config,
+                historical_df=historical_df,
+                client=client,
+            ):
+                yield item
+    else:
+        async for item in astream_cot_sr(
+            prompt,
+            stats,
+            model=model,
+            chat_history=chat_history,
+            base_config=base_config,
+            historical_df=historical_df,
+            client=client,
+        ):
+            yield item

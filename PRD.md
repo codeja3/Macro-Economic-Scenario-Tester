@@ -21,11 +21,11 @@ Standard decumulation calculators rely on deterministic, linear return assumptio
 **Simulation Generation:** Generate in-memory Monte Carlo matrices capable of evaluating a minimum of 10,000 distinct paths over a flexible horizon ranging from 60 to 360 months.
 
 ### 4.2. Reactive Frontend Interface
-**Framework:** streamlit (or dash), running purely locally.
+**Framework:** NiceGUI (FastAPI/Uvicorn + Vue/Quasar) with Plotly visualizations, running purely locally (`uv run mest`).
 
-**Input Controls:** Sidebar toggles and sliders for portfolio starting value, bridge duration, withdrawal rates, and macroeconomic assumptions (volatility, mean return). All technical inputs must include inline definitions/tooltips to assist users without an economics background.
+**Input Controls:** Sidebar toggles and sliders for portfolio starting value, bridge duration, withdrawal rates, and macroeconomic assumptions (volatility, mean return, inflation, equity allocation, block size). All technical inputs must include inline definitions/tooltips to assist users without an economics background.
 
-**Visualizations:** Render decumulation paths dynamically. The UI must clearly highlight strategy failures (principal depletion) and update smoothly without full-engine recalculation overhead.
+**Visualizations:** Render decumulation paths and percentile fan charts dynamically with Plotly. The UI must clearly highlight strategy failures (principal depletion) and update smoothly via event-driven WebSocket bindings without full-engine recalculation overhead.
 
 ### 4.3. Local LLM Integration with Ollama
 **Orchestration:** The pre-calculated summary metrics (from Polars) and the user's parameter settings will be fed to a local LLM served by Ollama.
@@ -41,11 +41,11 @@ Standard decumulation calculators rely on deterministic, linear return assumptio
 ## 5. Engineering & Methodological Constraints
 * **Strict TDD:** Tests must be written and executed before implementation code. No exceptions.
 
-* **Component Isolation:** The Polars data engine must be 100% decoupled from the Streamlit UI, ensuring tests can run instantly offline without invoking the UI layer.
+* **Component Isolation:** The Polars data engine must be 100% decoupled from the NiceGUI UI, ensuring tests can run instantly offline without invoking the UI layer.
 
 * **Mocking:** All API/subprocess calls to the local Ollama LLM must be mocked in the testing suite to ensure fast, reliable routine CI/CD runs and prevent test suite latency.
 
-* **State Caching:** Heavy matrix calculations must utilize aggressive frontend caching (@st.cache_data) to maintain a reactive UI.
+* **State Caching:** Heavy matrix calculations must utilize aggressive in-memory caching (`functools.lru_cache` keyed on immutable `SimulationConfig`) to maintain a reactive UI.
 
 ## 6. Out of Scope
 * Predictive machine learning models or temporal forecasting.

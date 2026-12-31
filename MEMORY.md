@@ -8,7 +8,7 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
 - **Language:** Python
 - **Package Manager:** `uv`
 - **Testing Framework:** `pytest`
-- **Architecture:** Polars (Data Engine) + Streamlit (UI) + Ollama (Local LLM Reasoning via CoT/Self-Reflection)
+- **Architecture:** Polars (Data Engine) + NiceGUI & Plotly (UI) + Async `httpx` Ollama (Local LLM Reasoning via CoT/Self-Reflection & Tool Calling)
 
 ## Development Phases
 
@@ -58,3 +58,10 @@ The **Macro-Economic Scenario Tester (MEST)** is a reactive, local-first financi
   - **Polars Percentile Trajectories:** Computed `p10/p25/p50/p75/p90` monthly trajectories across all simulated paths directly in Polars to power a clean shaded fan chart alongside the 100-path spaghetti view.
   - **Dedicated Safe-Withdrawal Solver (`core/solver.py`):** Separated binary-search bridge-withdrawal solving into its own module (SRP) for deterministic, sub-second safe-spend discovery.
   - **Structured `/api/chat` + Local `simulate_what_if` Tool Calling:** Upgraded the Ollama orchestrator to `/api/chat` with a whitelisted local Polars What-If tool (and automatic fallback when a model doesn't support tool calling), plus `filter_chat_models()` to hide embedding-only models from the UI dropdown.
+
+### Phase 7: NiceGUI + Plotly + Async `httpx` Migration
+- **Decisions & Justifications:**
+  - **Clean Replacement of Streamlit/Altair with NiceGUI/Plotly:** Chose NiceGUI for true event-driven WebSocket reactivity (eliminating full-script reruns), native FastAPI/asyncio non-blocking LLM streaming, and future Boldin-grade multipage scalability; chose Plotly (`plotly.graph_objects`) for Python-native interactive charts.
+  - **Native Async `httpx` Streaming:** Added `httpx.AsyncClient` streaming (`astream_analysis`, `afetch_ollama_models`) alongside the existing synchronous API so Ollama streams token-by-token without blocking NiceGUI's event loop.
+  - **SRP UI Modularization:** Decomposed the monolithic `dashboard.py` into `ui/app.py`, `ui/state.py`, `ui/charts.py`, and `ui/components/{sidebar,metrics,workbench,analyst}.py`, keeping per-client state strictly in RAM and zero external CDN/font dependencies.
+  - **Airy Light-Theme Redesign & Zero-CVE Cutover:** Styled the NiceGUI shell and Plotly charts with an airy light editorial aesthetic (alabaster `#F7F9FC` canvas, elevated white cards, status-badged KPIs, monochrome Material icons, top nav bar, and frosted bottom chat footer). Removing `streamlit` and `altair` eliminated 12 transitive packages and brought production `pip-audit` vulnerabilities to 0.
