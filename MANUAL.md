@@ -57,8 +57,8 @@ The sidebar contains all parameters to configure your portfolio planning and sim
 * **Bootstrap Block Size (Months):** *(Historical Bootstrap only)* Length of contiguous historical blocks (`1–60` months, default `12`). Setting `1` samples independent single months.
 
 ### 🛠️ Advanced Settings
-* **Number of Paths:** The number of simulated lifetimes. Default is `10,000`. Higher numbers provide more stable probability outputs.
-* **Random Seed:** A fixed number used to generate random returns. Keeping this number constant ensures you can compare different withdrawal plans deterministically.
+* **Number of Paths:** The number of simulated lifetimes in Stochastic and Historical Bootstrap modes (default `10,000`). Historical Rolling Cohorts automatically evaluates every historical start date instead.
+* **Random Seed:** A fixed number used to generate random returns in Stochastic and Historical Bootstrap modes. Keeping this constant ensures deterministic comparisons.
 
 ---
 
@@ -73,6 +73,8 @@ At the top of the screen, five metrics summarize your portfolio's performance:
 3. **Worst 10% Balance:** The 10th percentile outcome. Represents a severe economic downturn (e.g. a 2008-style crisis).
 4. **Best 10% Balance:** The 90th percentile outcome. Represents a highly favorable market boom.
 5. **Avg Failure Month:** The average month at which depleted portfolios hit $0 (calculated only for paths that failed). Helps identify how early your money might run out.
+
+*(In **Historical Rolling Cohorts** mode, a banner directly below the metric cards also displays the total number of historical start dates evaluated along with the exact **Worst** and **Best** cohort start dates.)*
 
 ### 📉 Real Portfolio Trajectory & Decision Workbench
 * **Chart View Toggle:** Switch between the default **Percentile Fan Chart** (`P10–P90` outer band, `P25–P75` inner band, solid cyan `P50` median, dashed red `P10` downside) and **100 Sample Paths** (blue surviving paths vs. red depleted paths). Scroll to zoom, drag to pan, double-click to reset.

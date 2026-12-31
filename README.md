@@ -27,7 +27,7 @@ Additionally, MEST integrates with local Ollama instances to run an **AI Scenari
    - Uses local LLMs (like `gemma4:e4b` or `llama3`) via Ollama `/api/chat` (automatically filtering out embedding-only models), supporting both XML-tagged output and Ollama's native `"thinking"` stream.
    - Supports **local Polars `simulate_what_if` tool calling** (with automatic fallback for non-tool models) so What-If questions return verified simulation deltas directly inside the chat.
    - Implements **Decomposed Query Parsing** $\rightarrow$ **Chain of Thought (CoT)** $\rightarrow$ **Self-Reflection (SR)** with baseline-aware multi-turn RAM chat pinned directly below the workbench.
-5. **Interactive Data Visualization:** Dynamic Altair charts for 100 sample portfolio paths showing successful outcomes (blue) vs failures/depletions (red) with zoom, pan, and hover support.
+5. **Interactive Data Visualization:** Dynamic Altair **Percentile Fan Charts** (`P10-P90` / `P25-P75` / Median) and **100 Sample Paths** charts (blue surviving vs. red depleted paths) powered purely by Polars with zoom, pan, and hover tooltips.
 
 ---
 
@@ -37,11 +37,12 @@ MEST is designed with a decoupled, three-tier, local-first analytical layout:
 
 ```mermaid
 graph TD
-    UI[Streamlit Frontend App] -->|User Settings & Params| Core[Polars Data Engine]
-    Core -->|Monte Carlo Simulation Matrices| Stats[Statistical Summary JSON]
-    Stats -->|JSON Payload| Orchestrator[Ollama LLM Orchestration]
-    UI -->|Interactive Prompt| Orchestrator
-    Orchestrator -->|Asynchronous Streamed CoT + SR + Answer| UI
+    UI[Streamlit Frontend App] -->|User Settings & Params| Core[Polars Data Engine & Solver]
+    Core -->|Simulation Matrices & Percentiles| Stats[Statistical Summary JSON]
+    Stats -->|JSON Payload| Orchestrator[Ollama /api/chat Orchestration]
+    Orchestrator -->|simulate_what_if Tool Calls| Core
+    UI -->|Interactive Prompt & RAM History| Orchestrator
+    Orchestrator -->|Streamed CoT + SR + What-If + Answer| UI
 ```
 
 ### Module File References
@@ -81,7 +82,7 @@ This will automatically launch the dashboard in your default browser at `http://
 
 ## 🧪 Running Tests & Quality Checks
 
-The project is backed by an offline test suite (blocking IPv4/IPv6 sockets and DNS) covering mathematical edge cases, regime classification, mocked Ollama streams, scripts, and headless Streamlit `AppTest` UI flows (96% branch coverage):
+The project is backed by an offline test suite (73 tests blocking IPv4/IPv6 sockets and DNS) covering mathematical edge cases, block bootstrap & rolling cohorts, safe withdrawal solving, regime classification, mocked Ollama `/api/chat` & What-If tool calls, scripts, and headless Streamlit `AppTest` UI flows (95% branch coverage):
 ```bash
 uv run pytest --cov=src/mest --cov-branch
 uv run ruff check src tests scripts
