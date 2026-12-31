@@ -7,6 +7,7 @@ from nicegui import ui
 
 from mest.core.cashflows import CashFlowEvent, CashFlowKind
 from mest.core.simulator import SimulationResults
+from mest.ui.components.sidebar import labeled_slider
 from mest.ui.state import AppState
 
 
@@ -201,50 +202,39 @@ def _render_guardrails_card(
             "below a drawdown floor, restoring full spending once markets recover."
         ).classes("text-xs text-slate-500 leading-relaxed")
 
-        with ui.column().classes("w-full gap-3"):
-            with ui.column().classes("w-full gap-1"):
-                with ui.row().classes("w-full justify-between items-center"):
-                    ui.label("Drawdown Trigger Floor").classes("text-xs font-medium text-slate-600")
-                    dd_badge = ui.label(f"-{state.guardrail_drawdown_threshold_pct}% below start").classes(
-                        "text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-100 "
-                        "px-2 py-0.5 rounded-md mest-num"
-                    )
+        def _on_dd(val: float) -> None:
+            state.guardrail_drawdown_threshold_pct = round(val)
+            if state.guardrail_enabled:
+                on_params_change()
 
-                def _on_dd(e: Any) -> None:
-                    state.guardrail_drawdown_threshold_pct = int(e.value)
-                    dd_badge.set_text(f"-{state.guardrail_drawdown_threshold_pct}% below start")
-                    if state.guardrail_enabled:
-                        on_params_change()
+        def _on_cut(val: float) -> None:
+            state.guardrail_withdrawal_cut_pct = round(val)
+            if state.guardrail_enabled:
+                on_params_change()
 
-                ui.slider(
-                    min=10,
-                    max=50,
-                    step=5,
-                    value=state.guardrail_drawdown_threshold_pct,
-                    on_change=_on_dd,
-                ).props("dense color=blue-7").classes("w-full")
-
-            with ui.column().classes("w-full gap-1"):
-                with ui.row().classes("w-full justify-between items-center"):
-                    ui.label("Temporary Spending Cut").classes("text-xs font-medium text-slate-600")
-                    cut_badge = ui.label(f"-{state.guardrail_withdrawal_cut_pct}% base spend").classes(
-                        "text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-100 "
-                        "px-2 py-0.5 rounded-md mest-num"
-                    )
-
-                def _on_cut(e: Any) -> None:
-                    state.guardrail_withdrawal_cut_pct = int(e.value)
-                    cut_badge.set_text(f"-{state.guardrail_withdrawal_cut_pct}% base spend")
-                    if state.guardrail_enabled:
-                        on_params_change()
-
-                ui.slider(
-                    min=5,
-                    max=40,
-                    step=5,
-                    value=state.guardrail_withdrawal_cut_pct,
-                    on_change=_on_cut,
-                ).props("dense color=blue-7").classes("w-full")
+        with ui.column().classes("w-full gap-1"):
+            labeled_slider(
+                "Drawdown Trigger Floor",
+                min_val=5,
+                max_val=80,
+                step=5,
+                input_step=1,
+                value=state.guardrail_drawdown_threshold_pct,
+                fmt=lambda v: f"-{round(v)}% below start",
+                tooltip_text="Percentage drop below starting real principal that activates spending cuts.",
+                on_change=_on_dd,
+            )
+            labeled_slider(
+                "Temporary Spending Cut",
+                min_val=0,
+                max_val=50,
+                step=5,
+                input_step=1,
+                value=state.guardrail_withdrawal_cut_pct,
+                fmt=lambda v: f"-{round(v)}% base spend",
+                tooltip_text="Percentage cut applied to discretionary base monthly spending while below floor.",
+                on_change=_on_cut,
+            )
 
         if state.guardrail_enabled:
             with ui.row().classes(

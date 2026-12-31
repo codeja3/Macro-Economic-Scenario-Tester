@@ -304,3 +304,20 @@ async def test_nicegui_phase10_multitab_stress_lab_tornado_and_ledger() -> None:
             # Run Sensitivity Tornado scan off the event loop
             user.find("Run Sensitivity Scan").click()
             await user.should_see("Top Risk Driver:", retries=25)
+
+            # Verify fine type-in boxes beside sliders accept exact values (e.g. $1,142,750 & 0.03%)
+            principal_num = next(
+                el
+                for el in user.find(ui.number).elements
+                if el._props.get("aria-label") == "Starting Principal ($)"
+            )
+            principal_num.set_value(1_142_750)
+            await user.should_see("$1,142,750")
+
+            fee_num = next(
+                el
+                for el in user.find(ui.number).elements
+                if el._props.get("aria-label") == "Annual Portfolio Fee / ER (%)"
+            )
+            fee_num.set_value(0.03)
+            await user.should_see("0.03%")

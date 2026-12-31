@@ -7,6 +7,7 @@ import polars as pl
 
 from mest.core.simulator import SimulationConfig, SimulationResults
 from mest.core.solver import solve_safe_monthly_withdrawal
+from mest.ui.components.sidebar import labeled_slider
 from mest.ui.state import AppState
 
 _COMPARISON_COLUMNS: list[dict[str, Any]] = [
@@ -54,23 +55,20 @@ def _render_solver_card(
                 "text-base font-semibold text-slate-900"
             )
 
-        with ui.column().classes("w-full gap-1"):
-            with ui.row().classes("w-full justify-between items-center"):
-                ui.label("Target Success Probability (%)").classes(
-                    "text-xs font-medium text-slate-600"
-                )
-                target_badge = ui.label(f"{state.target_success_pct}%").classes(
-                    "text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-100 "
-                    "px-2 py-0.5 rounded-md mest-num"
-                )
+        def _set_target(val: float) -> None:
+            state.target_success_pct = round(val)
 
-            def _on_target(e: Any) -> None:
-                state.target_success_pct = int(e.value)
-                target_badge.set_text(f"{state.target_success_pct}%")
-
-            ui.slider(
-                min=70, max=100, step=1, value=state.target_success_pct, on_change=_on_target
-            ).props("dense color=blue-7").classes("w-full")
+        labeled_slider(
+            "Target Success Probability (%)",
+            min_val=70,
+            max_val=100,
+            step=1,
+            input_step=1,
+            value=state.target_success_pct,
+            fmt=lambda v: f"{round(v)}%",
+            tooltip_text="Minimum survival rate across simulated paths required by the solver.",
+            on_change=_set_target,
+        )
 
         @ui.refreshable
         def _solver_output() -> None:
